@@ -1,0 +1,66 @@
+#ifndef EXCHANGE_TRADE_H
+#define EXCHANGE_TRADE_H
+
+#include <vector>
+
+#include "exchange/types.h"
+
+namespace exchange {
+
+// A single execution. The trade price is always the resting (maker) order's
+// price; the incoming aggressive order is the taker.
+struct Trade {
+    OrderId maker_id{0};
+    OrderId taker_id{0};
+    Price price{0};
+    Quantity qty{0};
+    Side taker_side{Side::Buy};
+};
+
+// Callback invoked by MatchingEngine for every execution, in matching order.
+// symbol_index identifies the book the trade occurred in.
+class ITradeSink {
+public:
+    virtual ~ITradeSink() = default;
+    virtual void on_trade(SymbolIndex symbol_index, const Trade& trade) = 0;
+};
+
+enum class RejectReason : std::uint8_t {
+    None = 0,
+    InvalidQuantity,      // qty == 0
+    InvalidPrice,         // limit order with price <= 0
+    InvalidTimeInForce,   // e.g. market order with GTC
+    FokNotFillable,       // FOK order could not be fully filled
+};
+
+// Result of submitting an order to a book.
+struct AddResult {
+    bool accepted{false};
+    OrderId order_id{0};
+    Quantity filled{0};      // quantity executed immediately
+    Quantity remaining{0};   // quantity resting (always 0 for market orders)
+    Quantity canceled{0};    // quantity discarded without executing (IOC
+                             // remainder, or the full qty of a rejected FOK)
+    RejectReason reject_reason{RejectReason::None};
+    std::vector<Trade> trades;
+
+    // Invariant: filled + remaining + canceled == original qty (when the
+    // order passed engine-level validation).
+    Quantity total_qty() const { return filled + remaining + canceled; }
+};
+
+enum class CancelStatus : std::uint8_t {
+    NotFound = 0,
+    Canceled = 1,
+};
+
+// Result of a cancel request.
+struct CancelResult {
+    CancelStatus status{CancelStatus::NotFound};
+    OrderId order_id{0};
+    Quantity removed_qty{0};
+};
+
+} // namespace exchange
+
+#endif // EXCHANGE_TRADE_H

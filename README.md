@@ -1,20 +1,50 @@
-## Stock Trading Simulator
-A multithreaded C++ application simulating a stock exchange, featuring automated order creation and matching using advanced trading strategies.
-- Overview:  This project implements a stock trading system where traders create buy and sell orders based on predefined strategies. Orders are managed in an order book and matched using the Price-Time Matching Strategy, ensuring efficient and fair trade execution. The system supports concurrent trading operations, making it scalable and robust.
+# Exchange Matching Engine
 
-### Features
+A simplified exchange matching engine in C++20: limit/market orders,
+cancellations, partial fills, and price-time priority matching — with unit
+and integration tests, reproducible benchmarks, a latency analysis pipeline,
+and a socket-based market data interface.
 
-1. Automated Trading Strategies:
-   1. Mean-Reversion: Traders create orders based on stock prices relative to their average, buying low and selling high.
-   2. Threshold-Based: Orders are generated based on price thresholds for buying or selling.
-2. Price-Time Matching Strategy: Matches buy and sell orders prioritizing price and order timestamp.
-3. Multithreaded Architecture: Supports concurrent trader operations with thread-safe order book management.
-4. Duplicate Order Prevention: Ensures unique orders using a custom comparator.
-5. Synchronized Logging: Thread-safe console output for clear order tracking.
+## Status
 
-### Prerequisites
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Order management (limit, market, cancel, partial fills) | ✅ |
+| 2 | Matching engine (price-time priority, bid/ask books, trades) | ✅ |
+| 3 | Performance optimization (allocations, cache, data structures, contention) | 🔨 |
+| 4 | Market data publisher + feed handler (sockets) | 🔜 |
+| 5 | Benchmarks, latency percentiles, perf scripts, documentation | 🔨 |
 
-- C++17 or higher
-- CMake 3.10 or higher
-- A C++ compiler (e.g., g++, clang++)
-- POSIX threads support (pthread)
+## Building
+
+Requirements: CMake ≥ 3.21, Ninja, a C++20 compiler. GoogleTest and Google
+Benchmark are fetched automatically by CMake.
+
+```bash
+cmake --preset debug          # configure (Debug)
+cmake --build --preset debug  # build
+ctest --preset debug          # run tests
+```
+
+Other presets: `release`, `relwithdebinfo`, `asan`, `tsan`,
+`release-native` (Linux only, `-march=native`).
+
+## Layout
+
+```
+include/exchange/   public headers (types, order, trade, order_book, engine)
+src/                order book implementation
+tests/unit/         GoogleTest unit tests
+tests/integration/  end-to-end scenarios + concurrency property test
+benchmarks/         Google Benchmark micro-benchmarks
+tools/              latency harness
+scripts/            benchmark + perf scripts, Python analysis
+docs/               architecture, performance analysis, methodology
+legacy/             previous simulator code (kept for reference)
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Performance analysis](docs/performance-analysis.md)
+- [Benchmark methodology](docs/benchmark-methodology.md)
