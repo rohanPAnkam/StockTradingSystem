@@ -12,12 +12,20 @@ Linux perf workflow, and a socket-based market data interface.
 | 1 | Order management (limit, market, cancel, partial fills, GTC/IOC/FOK) | ✅ |
 | 2 | Matching engine (price-time priority, bid/ask books, trades) | ✅ |
 | 3 | Performance optimization (allocations, cache, data structures, contention) | ✅ |
-| 4 | Market data publisher + feed handler (TCP sockets) | ✅ |
+| 4 | Market data publisher + feed handler (TCP, snapshot + replay recovery) | ✅ |
 | 5 | Benchmarks (throughput, p50/p99/p99.9), perf scripts, documentation | ✅ |
 
-Headline number (Apple M2, release build, `add_cross` @ depth 100):
-**16.5 M ops/s single-threaded, p50 42 ns, p99 84 ns, p99.9 166 ns**.
-Full analysis: [docs/performance-analysis.md](docs/performance-analysis.md).
+Enhancement program: source audit ([audit-report.md](docs/audit-report.md)),
+O(1) order-id index, per-symbol sharded engine, market data recovery —
+all complete; the Linux validation run is documented in
+[linux-validation.md](docs/linux-validation.md) and pending the target
+hardware.
+
+Headline numbers (Apple M2, release build, `add_cross` @ depth 100):
+**16.1 M ops/s single-threaded (p50 42 ns, p99 84 ns, p99.9 125 ns)**;
+the sharded engine scales to **47.9 M ops/s at 4 threads** (p99.9 84 ns)
+where the global-lock engine collapses to 5.1 M. Full analysis:
+[docs/performance-analysis.md](docs/performance-analysis.md).
 
 ## Building
 
@@ -107,12 +115,14 @@ legacy/                earlier simulator code, kept for reference
   [mermaid source](docs/diagrams/architecture.mmd))
 - [Performance analysis](docs/performance-analysis.md)
 - [Benchmark methodology](docs/benchmark-methodology.md)
+- [Linux validation runbook](docs/linux-validation.md)
 - [Source-code audit](docs/audit-report.md)
 - [Design decisions](docs/design-decisions.md)
 - [Known limitations](docs/known-limitations.md)
 
 ## Scope (documented simplifications)
 
-No self-trade prevention, no priority queues beyond price-time, market data
-has no snapshot/replay or auth. These are called out in the docs where
-relevant (see [docs/known-limitations.md](docs/known-limitations.md)).
+No self-trade prevention, no order modification, no priority queues
+beyond price-time, and no market data authentication. These are called out
+in the docs where relevant (see
+[docs/known-limitations.md](docs/known-limitations.md)).

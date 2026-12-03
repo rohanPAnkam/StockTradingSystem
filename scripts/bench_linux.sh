@@ -14,13 +14,22 @@ FILTER="${1:-BM_AddCross}"
 # Benchmarks live under "/"-separated names; sanitize for file names.
 SAFE_FILTER=$(echo "$FILTER" | tr '/<>:' '_')
 
+# Optional affinity: CPU_LIST="0-3" ./scripts/bench_linux.sh BM_AddCross
+# pins the benchmark to the given cores (records SMT behavior; see
+# docs/linux-validation.md).
+TASKSET_PREFIX=""
+if [ -n "${CPU_LIST:-}" ]; then
+    TASKSET_PREFIX="taskset -c $CPU_LIST"
+fi
+
 echo "==> perf stat: whole-run counters"
-perf stat -d -d \
+$TASKSET_PREFIX perf stat -d -d \
     ./build/relwithdebinfo/micro_benchmarks \
     --benchmark_filter="$FILTER" --benchmark_min_time=0.5s
 
 echo "==> perf record: call graph sample"
-perf record -g --freq=4000 -o "bench_results/perf_${SAFE_FILTER}.data" \
+$TASKSET_PREFIX perf record -g --freq=4000 \
+    -o "bench_results/perf_${SAFE_FILTER}.data" \
     ./build/relwithdebinfo/micro_benchmarks \
     --benchmark_filter="$FILTER" --benchmark_min_time=0.5s
 

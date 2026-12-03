@@ -105,23 +105,19 @@ are never canceled — unbounded growth);
 (c) id → {symbol, order-node} index shared with the book (couples engine
 and book lifetimes; the depleted-makers report keeps them decoupled).
 
-## D9. Market data: binary length-delimited protocol, no snapshot
+## D9. Market data: binary length-delimited protocol
 
-**Decision:** 20-byte header (magic/version/type/length/seq) + fixed-size
-payloads, little-endian, explicit byte-wise serialization; the publisher
-streams only (no snapshot/replay) with bounded per-client queues and a
-slow-consumer disconnect policy.
+**Decision:** 20-byte header (magic/version/type/length/seq) + payloads,
+little-endian, explicit byte-wise serialization; bounded per-client queues
+and a slow-consumer disconnect policy. (Initially streaming-only; snapshot
+and replay were added later — see D14.)
 
-**Why:** explicit serialization avoids struct-padding/ABI coupling; fixed
-payloads keep the decoder simple and auditable; bounded queues prevent
-one slow subscriber from stalling the feed.
+**Why:** explicit serialization avoids struct-padding/ABI coupling;
+bounded queues prevent one slow subscriber from stalling the feed.
 
 **Rejected:** raw `struct` memcpy on the wire (padding, endianness,
 layout coupling); unbounded queues or blocking writes (one slow client
 stalls everyone).
-
-**Open:** snapshot + bounded replay (planned; see
-`docs/known-limitations.md`).
 
 ## D10. Benchmark instrumentation: manual timing around one engine call
 
@@ -233,3 +229,29 @@ unbounded replay (memory); replay that starts mid-history after a reset
 **Evidence:** sanitizers caught a real use-after-erase in
 `OrderBook::cancel` during Phase 2 and validated the SmallVector
 move-assignment leak fix via LeakSanitizer.
+
+## D15. Exchange functionality evaluation: deferred, with designs
+
+The enhancement program asked to *evaluate* order modification,
+self-trade prevention, and basic risk controls. Each was designed on
+paper and **deferred** — the program's own priority ranking puts
+"correctness, measurable engineering improvements and reproducibility
+over feature count", and each feature below needs its own
+benchmark-backed acceptance before it earns a place:
+
+- **Order modification (reduce/increase/reprice):** a book-level
+  `modify(id, new_qty/new_price)` with explicit priority rules is ~150
+  lines and testable, but interacts with the O(1) id index (reprice must
+  re-sequence) and with market data (new message types). Deferred: not
+  needed by any measured workload yet.
+- **Self-trade prevention:** requires participant/account identity on
+  orders plus a policy (cancel-and-match vs skip-and-rest), both of
+  which change matching semantics in observable ways. Deferred: the
+  engine currently has no participant model at all.
+- **Risk controls (max qty, price collars, exposure, rate limits):**
+  cheap at the engine boundary (validation before the shard lock) but
+  policy-dependent; an educational engine should not invent compliance
+  numbers. Deferred; the validation hooks exist (reject-before-id).
+
+Any of these can be added later as its own reviewed phase; their design
+notes live here so the decision is recorded, not lost.

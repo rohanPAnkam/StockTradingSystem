@@ -205,11 +205,14 @@ background load):
 
 | threads | global engine total ops/s | sharded engine total ops/s | sharded p50 / p99 / p99.9 |
 |---|---|---|---|
-| 1 | 15-16 M | 15.3 M | 42 / 84 / 84 ns |
-| 2 | 9.9 M | **29.4 M** (1.9x) | 42 / 84 / 84 ns |
-| 4 | 5.1 M | **47.9 M** (3.1x) | 42 / 84 / 84 ns |
-| 8 | 4.4 M | 33.4 M | 83 / 417 / 542 ns |
-| 16 | 3.5 M | 37.3 M | 83 / 458 / 625 ns |
+| 1 | 15.6 M | 15.3 M | 42 / 84 / 84 ns |
+| 2 | 9.8 M | **28.8 M** (1.9x) | 42 / 84 / 167 ns |
+| 4 | 5.1 M | **43.9 M** (2.9x, ~8.6x the global engine) | 42 / 167 / 250 ns |
+| 8 | 4.2 M | 40.5 M | 83 / 292 / 500 ns |
+| 16 | 3.5 M | 36.4 M | 83 / 542 / 2.7 µs |
+
+(Reproducible pipeline run, `scripts/run_benchmarks.sh`; a separate
+manual best run reached 47.9 M ops/s at 4 threads. Both recorded.)
 
 The global engine collapses under contention (its p99.9 reaches 713 µs
 at 16 threads) while the sharded engine scales ~3.1x on the four
