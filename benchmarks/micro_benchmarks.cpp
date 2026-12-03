@@ -4,6 +4,13 @@
 // matching engine; each measured iteration performs exactly one operation
 // (add/cancel/market/mixed) while refills happen outside the timing region.
 //
+// Instrumentation: the loop uses Google Benchmark's manual timing
+// (UseManualTime + SetIterationTime) around exactly the engine call, with
+// the same steady_clock as tools/latency_bench.cpp. This makes the ns/op
+// here directly comparable to the latency harness instead of measuring
+// PauseTiming()/ResumeTiming() harness overhead (see
+// docs/audit-report.md section 5).
+//
 // Each workload is benchmarked against the reference book (std containers)
 // and the optimized Phase 3 book (arena + intrusive lists), plus contention
 // scaling from 1 to 8 threads on the shared engine lock.
@@ -13,6 +20,7 @@
 // See scripts/run_benchmarks.sh for the full pipeline.
 #include <benchmark/benchmark.h>
 
+#include <chrono>
 #include <string>
 
 #include "exchange/engine.h"
@@ -24,6 +32,36 @@
 namespace exchange::bench {
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
+// Shared steady-state driver: one measured engine call per iteration,
+// manual timing, upkeep outside the timed region.
+template <typename Book>
+static void run_steady_state(benchmark::State& state,
+                             MatchingEngine<Book>& engine,
+                             Workload<Book>& workload,
+                             const std::string& symbol) {
+    for (auto _ : state) {
+        state.PauseTiming();
+        if (workload.upkeep_due()) {
+            workload.upkeep(engine, symbol);
+        }
+        state.ResumeTiming();
+
+        const auto before = Clock::now();
+        workload.step(engine, symbol);
+        const auto after = Clock::now();
+
+        state.SetIterationTime(
+            static_cast<double>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    after - before)
+                    .count()) /
+            1e9);
+    }
+    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+}
+
 // ---------------------------------------------------------------------------
 // Steady-state single-threaded workloads, parameterized by depth.
 // ---------------------------------------------------------------------------
@@ -33,14 +71,7 @@ static void BM_AddCross(benchmark::State& state) {
     MatchingEngine<Book> engine;
     Workload<Book> workload(Workload<Book>::Mode::AddCross, depth, 0xADD);
     workload.build(engine, "SYM");
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, "SYM");
-        state.ResumeTiming();
-        workload.step(engine, "SYM");
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, "SYM");
 }
 
 template <typename Book>
@@ -49,14 +80,7 @@ static void BM_AddResting(benchmark::State& state) {
     MatchingEngine<Book> engine;
     Workload<Book> workload(Workload<Book>::Mode::AddResting, depth, 0xAD);
     workload.build(engine, "SYM");
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, "SYM");
-        state.ResumeTiming();
-        workload.step(engine, "SYM");
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, "SYM");
 }
 
 template <typename Book>
@@ -65,14 +89,7 @@ static void BM_MarketSweep(benchmark::State& state) {
     MatchingEngine<Book> engine;
     Workload<Book> workload(Workload<Book>::Mode::MarketSweep, depth, 0xAAA);
     workload.build(engine, "SYM");
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, "SYM");
-        state.ResumeTiming();
-        workload.step(engine, "SYM");
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, "SYM");
 }
 
 template <typename Book>
@@ -81,14 +98,7 @@ static void BM_Cancel(benchmark::State& state) {
     MatchingEngine<Book> engine;
     Workload<Book> workload(Workload<Book>::Mode::Cancel, depth, 0xC0FFEE);
     workload.build(engine, "SYM");
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, "SYM");
-        state.ResumeTiming();
-        workload.step(engine, "SYM");
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, "SYM");
 }
 
 template <typename Book>
@@ -97,14 +107,7 @@ static void BM_Mixed(benchmark::State& state) {
     MatchingEngine<Book> engine;
     Workload<Book> workload(Workload<Book>::Mode::Mixed, depth, 0xF00D);
     workload.build(engine, "SYM");
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, "SYM");
-        state.ResumeTiming();
-        workload.step(engine, "SYM");
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, "SYM");
 }
 
 // ---------------------------------------------------------------------------
@@ -120,14 +123,7 @@ static void BM_ContentionAddCross(benchmark::State& state) {
     Workload<Book> workload(Workload<Book>::Mode::AddCross, depth,
                             0x5EED + static_cast<std::uint64_t>(thread));
     workload.build(engine, symbol);
-
-    for (auto _ : state) {
-        state.PauseTiming();
-        if (workload.upkeep_due()) workload.upkeep(engine, symbol);
-        state.ResumeTiming();
-        workload.step(engine, symbol);
-    }
-    state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations()));
+    run_steady_state(state, engine, workload, symbol);
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +131,7 @@ static void BM_ContentionAddCross(benchmark::State& state) {
 // ---------------------------------------------------------------------------
 #define BENCH_WORKLOAD(fn, book, label)                              \
     BENCHMARK_TEMPLATE(fn, book)                                     \
+        ->UseManualTime()                                           \
         ->Arg(1)                                                     \
         ->Arg(10)                                                    \
         ->Arg(100)                                                   \
@@ -156,6 +153,7 @@ BENCH_WORKLOAD(BM_Mixed, FastOrderBook, "optimized");
 #undef BENCH_WORKLOAD
 
 BENCHMARK_TEMPLATE(BM_ContentionAddCross, OrderBook)
+    ->UseManualTime()
     ->Arg(100)
     ->Threads(1)
     ->Threads(2)
@@ -164,6 +162,7 @@ BENCHMARK_TEMPLATE(BM_ContentionAddCross, OrderBook)
     ->Name("BM_ContentionAddCross_reference");
 
 BENCHMARK_TEMPLATE(BM_ContentionAddCross, FastOrderBook)
+    ->UseManualTime()
     ->Arg(100)
     ->Threads(1)
     ->Threads(2)

@@ -68,7 +68,7 @@ def mode_depth_of(name: str):
     # e.g. "BM_AddCross<exchange::OrderBook>/100"
     #   or "BM_ContentionAddCross_reference/100/threads:2"
     clean = name
-    for suffix in ("/threads", "/repeats", "/min_time"):
+    for suffix in ("/threads", "/repeats", "/min_time", "/manual_time"):
         if suffix in clean:
             clean = clean.split(suffix, 1)[0]
     base = clean.split("/")[0]
