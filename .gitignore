@@ -1,0 +1,27 @@
+# Build artifacts
+build/
+build-*/
+out/
+
+# macOS
+.DS_Store
+
+# Local tooling (downloaded binaries)
+.tools/
+
+# CMake fetch content / package managers
+cmake-build-*/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Benchmark / analysis outputs
+bench_results/
+*.perf.data
