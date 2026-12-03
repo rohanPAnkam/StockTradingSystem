@@ -67,7 +67,8 @@ if(EXCHANGE_BUILD_TESTS)
     add_executable(integration_tests
         tests/integration/test_scenarios.cpp
         tests/integration/test_invariants.cpp
-        tests/integration/test_market_data.cpp)
+        tests/integration/test_market_data.cpp
+        tests/integration/test_feed_handler.cpp)
     target_link_libraries(integration_tests PRIVATE exchange GTest::gtest_main)
     exchange_enable_warnings(integration_tests)
     add_test(NAME integration_tests COMMAND integration_tests)
