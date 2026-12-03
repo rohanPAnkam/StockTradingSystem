@@ -139,18 +139,54 @@ a 10x self-contradiction. After the fix both instruments agree at
 — the paused region would still be the cheap part while pause/resume
 stays timed.
 
-## D11. Single engine-wide mutex (current) — sharding under evaluation
+## D11. Single engine-wide mutex (MatchingEngine) — kept as the reference
 
-**Decision:** one mutex serializes all submits/cancels; contention scaling
-measured at 1/2/4/8 threads (16.5 → 4.8 M ops/s, p99.9 166 ns → 76 µs).
+**Decision:** the original `MatchingEngine` keeps one engine-wide mutex;
+it is the correctness reference and the contention baseline.
 
-**Why:** correctness first; the measured collapse quantifies the ceiling.
-Per-symbol sharding is the next phase and will be benchmarked against
-this baseline before adoption.
+## D13. Per-symbol sharding (ShardedMatchingEngine) — three measured iterations
 
-**Rejected (for now):** lock-free matching — order-of-magnitude more
-complexity for a simplified engine; SPSC + single-owner matching — a
-separate experimental architecture, not the mainline.
+**Decision:** a second engine with one mutex per symbol. The design went
+through three versions, each motivated by measurement:
+
+- **v1**: per-shard mutexes + a shared id→symbol index mutex + a
+  `shared_mutex` symbol table. Measured: 309 ns/op at 8 threads — the
+  "shared" index lock was a hidden global bottleneck; the design did not
+  scale. **Rejected with data.**
+- **v2**: replaced the index with id-embedded routing (`OrderId =
+  (symbol << 32) | counter`) and the symbol table with 64 hash buckets —
+  but kept global atomic counters updated per submit. Measured: 352
+  ns/op at 8 threads — cache-line ping-pong on the shared counter
+  atomics. **Rejected with data.**
+- **v3 (shipped)**: all counters per-shard; the submit path touches **no
+  shared cache line** except the bucket mutex (different symbols hash to
+  different buckets) and the shard mutex. Measured: 47.9 M ops/s at 4
+  threads (3.1x scaling), p99.9 84 ns, versus 5.1 M ops/s for the global
+  engine at the same thread count.
+
+**Why id-embedded routing:** cancellation decodes the symbol from the
+order id — O(1) routing with no shared index at all. Consequence: ids
+are unique but not dense (documented; `last_order_id()` provides the
+dense diagnostic count).
+
+**Why per-shard sequences:** a global atomic sequence would let a
+later-arriving order carry an earlier sequence (two threads racing on
+the same symbol), breaking price-time priority. Assigning sequences
+under the shard lock makes insertion order and sequence order agree
+exactly.
+
+**Why 64 hash buckets + a fixed 65536-symbol atomic array:** existing
+symbol lookups become lock-free (atomic load), creation locks only one
+bucket, and the fixed array keeps memory bounded and ownership clear
+(buckets own the shards).
+
+**Accepted trade-offs:** ~10-15 ns/op overhead versus the global engine
+single-threaded; same-symbol hot-spot contention is unchanged (one shard
+mutex); 2^32 orders per symbol before id wrap; 65536 symbols max.
+
+**Rejected:** global atomic sequence (breaks priority); lock-free books
+(complexity unjustified); SPSC queues + single-owner matching (a
+separate experimental architecture, not the mainline).
 
 ## D12. Sanitizer-first development
 

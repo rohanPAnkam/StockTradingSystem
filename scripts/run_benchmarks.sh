@@ -51,14 +51,16 @@ for book in reference optimized; do
     done
 done
 
-echo "==> Contention scaling (2/4/8 threads on the shared engine lock;"
-echo "    1-thread baseline comes from the matrix above)"
-for book in reference optimized; do
-    for threads in 2 4 8; do
-        ./build/release/latency_bench \
-            --book="$book" --mode=add_cross --depth=100 \
-            --threads="$threads" --ops=200000 \
-            --csv="$LATENCY_CSV" >/dev/null
+echo "==> Contention scaling (global vs per-symbol sharded engines;"
+echo "    1-thread baselines come from the matrix above)"
+for engine in global sharded; do
+    for book in reference optimized; do
+        for threads in 1 2 4 8 16; do
+            ./build/release/latency_bench \
+                --engine="$engine" --book="$book" --mode=add_cross \
+                --depth=100 --threads="$threads" --ops=200000 \
+                --csv="$LATENCY_CSV" >/dev/null
+        done
     done
 done
 

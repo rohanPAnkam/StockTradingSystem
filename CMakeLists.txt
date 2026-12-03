@@ -59,7 +59,8 @@ if(EXCHANGE_BUILD_TESTS)
         tests/unit/test_small_vector.cpp
         tests/unit/test_messages.cpp
         tests/unit/test_order_book.cpp
-        tests/unit/test_engine.cpp)
+        tests/unit/test_engine.cpp
+        tests/unit/test_engine_behaviors.cpp)
     target_link_libraries(unit_tests PRIVATE exchange GTest::gtest_main)
     exchange_enable_warnings(unit_tests)
     add_test(NAME unit_tests COMMAND unit_tests)
@@ -67,6 +68,7 @@ if(EXCHANGE_BUILD_TESTS)
     add_executable(integration_tests
         tests/integration/test_scenarios.cpp
         tests/integration/test_invariants.cpp
+        tests/integration/test_engine_concurrency.cpp
         tests/integration/test_market_data.cpp
         tests/integration/test_feed_handler.cpp)
     target_link_libraries(integration_tests PRIVATE exchange GTest::gtest_main)

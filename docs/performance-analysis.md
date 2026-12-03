@@ -185,7 +185,49 @@ The conservation property test (`tests/integration/test_scenarios.cpp`)
 and the randomized invariant suite guard any future locking changes
 under TSan.
 
-## Experiment 5 — Data representation (Phases 1-2, carried into 3)
+## Experiment 5 — Per-symbol sharding (Phase 3 of the enhancement program)
+
+**Hypothesis:** the engine-wide mutex is the scaling bottleneck; one
+mutex per symbol lets different symbols proceed independently.
+
+**Implementation** (`ShardedMatchingEngine`, docs/design-decisions.md
+D13) went through three measured iterations:
+
+| Version | Design | Measured at 8 threads |
+|---|---|---|
+| v1 | per-shard mutex + shared id-index mutex + shared_mutex symbol table | 309 ns/op — did NOT scale (the "shared" index lock was a hidden global bottleneck) |
+| v2 | v1 + id-embedded routing, bucketed symbol table — but global atomic counters per submit | 352 ns/op — cache-line ping-pong on shared counter atomics |
+| v3 | v2 + all counters per-shard: **zero shared cache lines in the submit path** | 115 ns/op, scales |
+
+**Final comparison** (latency harness, add_cross depth 100, per-thread
+symbols, reference book; this machine is 4 P-cores + 4 E-cores with
+background load):
+
+| threads | global engine total ops/s | sharded engine total ops/s | sharded p50 / p99 / p99.9 |
+|---|---|---|---|
+| 1 | 15-16 M | 15.3 M | 42 / 84 / 84 ns |
+| 2 | 9.9 M | **29.4 M** (1.9x) | 42 / 84 / 84 ns |
+| 4 | 5.1 M | **47.9 M** (3.1x) | 42 / 84 / 84 ns |
+| 8 | 4.4 M | 33.4 M | 83 / 417 / 542 ns |
+| 16 | 3.5 M | 37.3 M | 83 / 458 / 625 ns |
+
+The global engine collapses under contention (its p99.9 reaches 713 µs
+at 16 threads) while the sharded engine scales ~3.1x on the four
+performance cores and holds p99.9 at ~0.5 µs. At 8+ threads the machine
+is oversubscribed (4 P-cores + background load), so scaling flattens —
+clean 8/16-thread numbers require the Linux box.
+
+**Same-symbol contention does not benefit from sharding** (one hot
+symbol serializes on its shard mutex; measured ~equal to the global
+engine, plus ~10 ns/op of shard overhead). That is expected and honest:
+sharding trades per-op overhead (~+10-15 ns: bucket lookup + one more
+mutex) for cross-symbol parallelism.
+
+**Rejected:** a global atomic sequence (breaks price-time priority),
+lock-free books (complexity), SPSC+single-owner (separate architecture,
+not mainline).
+
+## Experiment 6 — Data representation (Phases 1-2, carried into 3)
 
 - **Fixed-point prices** (`int64_t`, 4 decimals): exact comparisons, no
   FP rounding in matching (`design-decisions.md` D1).

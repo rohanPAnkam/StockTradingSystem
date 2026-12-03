@@ -37,6 +37,7 @@ enum class RejectReason : std::uint8_t {
     InvalidPrice,         // limit order with price <= 0
     InvalidTimeInForce,   // e.g. market order with GTC
     FokNotFillable,       // FOK order could not be fully filled
+    SymbolLimitReached,   // sharded engine: fixed symbol capacity exceeded
 };
 
 // Result of submitting an order to a book.

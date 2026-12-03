@@ -47,7 +47,8 @@ public:
     Workload(Mode mode, std::size_t depth, std::uint64_t seed)
         : mode_(mode), depth_(depth < 1 ? 1 : depth), rng_(seed) {}
 
-    void build(MatchingEngine<Book>& engine, const std::string& symbol) {
+    template <typename Engine>
+    void build(Engine& engine, const std::string& symbol) {
         switch (mode_) {
             case Mode::AddCross:
                 for (std::size_t i = 0; i < depth_; ++i) {
@@ -99,7 +100,8 @@ public:
         return false;
     }
 
-    void upkeep(MatchingEngine<Book>& engine, const std::string& symbol) {
+    template <typename Engine>
+    void upkeep(Engine& engine, const std::string& symbol) {
         switch (mode_) {
             case Mode::AddCross:
                 break;
@@ -136,7 +138,8 @@ public:
         }
     }
 
-    void step(MatchingEngine<Book>& engine, const std::string& symbol) {
+    template <typename Engine>
+    void step(Engine& engine, const std::string& symbol) {
         ++step_count_;
         switch (mode_) {
             case Mode::AddCross: {
@@ -235,7 +238,8 @@ private:
         return request;
     }
 
-    OrderId rest(MatchingEngine<Book>& engine, const std::string& symbol,
+    template <typename Engine>
+    OrderId rest(Engine& engine, const std::string& symbol,
                  Side side, Price price, Quantity qty) {
         const AddResult result = engine.submit(limit(side, symbol, price, qty));
         return result.order_id;

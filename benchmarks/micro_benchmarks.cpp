@@ -26,6 +26,7 @@
 #include "exchange/engine.h"
 #include "exchange/fast_order_book.h"
 #include "exchange/order_book.h"
+#include "exchange/sharded_engine.h"
 
 #include "workload.h"
 
@@ -35,10 +36,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // Shared steady-state driver: one measured engine call per iteration,
-// manual timing, upkeep outside the timed region.
-template <typename Book>
-static void run_steady_state(benchmark::State& state,
-                             MatchingEngine<Book>& engine,
+// manual timing, upkeep outside the timed region. Works with any engine
+// type (global-lock or sharded).
+template <typename Engine, typename Book>
+static void run_steady_state(benchmark::State& state, Engine& engine,
                              Workload<Book>& workload,
                              const std::string& symbol) {
     for (auto _ : state) {
@@ -112,7 +113,8 @@ static void BM_Mixed(benchmark::State& state) {
 
 // ---------------------------------------------------------------------------
 // Contention scaling: each thread drives its own symbol through the shared
-// engine, so the only cross-thread interaction is the engine lock.
+// engine, so the only cross-thread interaction is the engine lock (global)
+// or none at all (sharded: different symbols = different shards).
 // ---------------------------------------------------------------------------
 template <typename Book>
 static void BM_ContentionAddCross(benchmark::State& state) {
@@ -124,6 +126,32 @@ static void BM_ContentionAddCross(benchmark::State& state) {
                             0x5EED + static_cast<std::uint64_t>(thread));
     workload.build(engine, symbol);
     run_steady_state(state, engine, workload, symbol);
+}
+
+template <typename Book>
+static void BM_ContentionAddCrossSharded(benchmark::State& state) {
+    const std::size_t depth = static_cast<std::size_t>(state.range(0));
+    const int thread = state.thread_index();
+    ShardedMatchingEngine<Book> engine; // shared by all threads of this run
+    const std::string symbol = "SYM" + std::to_string(thread);
+    Workload<Book> workload(Workload<Book>::Mode::AddCross, depth,
+                            0x5EED + static_cast<std::uint64_t>(thread));
+    workload.build(engine, symbol);
+    run_steady_state(state, engine, workload, symbol);
+}
+
+// All threads contend on ONE hot symbol: measures same-symbol contention
+// for a given engine (sharding is not expected to help here).
+template <typename Engine>
+static void BM_SameSymbolAddCross(benchmark::State& state) {
+    using Book = typename Engine::BookType;
+    const std::size_t depth = static_cast<std::size_t>(state.range(0));
+    const int thread = state.thread_index();
+    Engine engine; // shared by all threads of this run
+    Workload<Book> workload(Workload<Book>::Mode::AddCross, depth,
+                            0xABCDEF + static_cast<std::uint64_t>(thread));
+    workload.build(engine, "HOT"); // every thread builds the same symbol
+    run_steady_state(state, engine, workload, "HOT");
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +187,7 @@ BENCHMARK_TEMPLATE(BM_ContentionAddCross, OrderBook)
     ->Threads(2)
     ->Threads(4)
     ->Threads(8)
+    ->Threads(16)
     ->Name("BM_ContentionAddCross_reference");
 
 BENCHMARK_TEMPLATE(BM_ContentionAddCross, FastOrderBook)
@@ -168,7 +197,36 @@ BENCHMARK_TEMPLATE(BM_ContentionAddCross, FastOrderBook)
     ->Threads(2)
     ->Threads(4)
     ->Threads(8)
+    ->Threads(16)
     ->Name("BM_ContentionAddCross_optimized");
+
+BENCHMARK_TEMPLATE(BM_ContentionAddCrossSharded, OrderBook)
+    ->UseManualTime()
+    ->Arg(100)
+    ->Threads(1)
+    ->Threads(2)
+    ->Threads(4)
+    ->Threads(8)
+    ->Threads(16)
+    ->Name("BM_ContentionAddCross_sharded");
+
+BENCHMARK_TEMPLATE(BM_SameSymbolAddCross, MatchingEngine<OrderBook>)
+    ->UseManualTime()
+    ->Arg(100)
+    ->Threads(1)
+    ->Threads(2)
+    ->Threads(4)
+    ->Threads(8)
+    ->Name("BM_SameSymbol_global");
+
+BENCHMARK_TEMPLATE(BM_SameSymbolAddCross, ShardedMatchingEngine<OrderBook>)
+    ->UseManualTime()
+    ->Arg(100)
+    ->Threads(1)
+    ->Threads(2)
+    ->Threads(4)
+    ->Threads(8)
+    ->Name("BM_SameSymbol_sharded");
 
 } // namespace
 } // namespace exchange::bench

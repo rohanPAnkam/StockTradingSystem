@@ -46,14 +46,18 @@ def load_benchmark_json(path: str):
     benches = []
     for entry in data.get("benchmarks", []):
         name = entry["name"]
-        # google benchmark names look like BM_X<Type>/depth/threads:N
         threads = int(entry.get("threads", 1))
-        real_time_ns = float(entry["real_time"])  # ns per op
+        # With UseManualTime, real_time is the per-thread engine-call time
+        # and cpu_time is the auto-measured per-iteration wall cost. For
+        # threaded runs the wall cost (which includes lock queueing) is the
+        # meaningful number.
+        time_ns = float(entry["cpu_time"] if threads > 1
+                        else entry["real_time"])
         benches.append({
             "name": name,
             "threads": threads,
-            "ns_per_op": real_time_ns,
-            "ops_per_sec": 1e9 / real_time_ns if real_time_ns > 0 else 0.0,
+            "ns_per_op": time_ns,
+            "ops_per_sec": 1e9 / time_ns if time_ns > 0 else 0.0,
         })
     return benches
 
@@ -75,10 +79,11 @@ def mode_depth_of(name: str):
     depth = clean.rsplit("/", 1)[-1]
     for mode in ("BM_AddCross", "BM_AddResting", "BM_MarketSweep", "BM_Cancel",
                  "BM_Mixed", "BM_ContentionAddCross_reference",
-                 "BM_ContentionAddCross_optimized"):
+                 "BM_ContentionAddCross_optimized",
+                 "BM_ContentionAddCross_sharded"):
         if base.startswith(mode):
             label = mode.replace("BM_", "").replace("_reference", "").replace(
-                "_optimized", "")
+                "_optimized", "").replace("_sharded", "")
             return label, int(depth)
     return base, int(depth)
 

@@ -92,8 +92,11 @@ legacy/                earlier simulator code, kept for reference
 - Market data: binary length-delimited TCP protocol, bounded per-client
   queues with a slow-consumer policy, feed-side book reconstruction with
   sequence-gap detection.
-- Single engine-wide mutex; contention scaling measured (1/2/4/8 threads)
-  and sharding options documented.
+- Two engines with identical semantics: a global-lock reference engine and
+  a **per-symbol sharded engine** (id-embedded cancel routing, bucketed
+  symbol table, zero shared cache lines in the submit path) that scales to
+  47.9 M ops/s at 4 threads while the global engine collapses to 5.1 M
+  (see [docs/performance-analysis.md](docs/performance-analysis.md)).
 
 ## Documentation
 
@@ -109,5 +112,5 @@ legacy/                earlier simulator code, kept for reference
 ## Scope (documented simplifications)
 
 No self-trade prevention, no priority queues beyond price-time, market data
-has no snapshot/replay or auth, and the engine is locked by one mutex. These
-are called out in the docs where relevant.
+has no snapshot/replay or auth. These are called out in the docs where
+relevant (see [docs/known-limitations.md](docs/known-limitations.md)).

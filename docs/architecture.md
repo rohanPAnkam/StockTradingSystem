@@ -113,12 +113,26 @@ reference book. The final design keeps map levels. Full experiment numbers:
 
 ## Threading model
 
-- `OrderBook` is **not** thread-safe; the engine owns the lock.
-- `submit()` and `cancel()` are thread-safe entry points.
-- Property test `ConcurrentSubmissionsPreserveBookInvariants` verifies
-  conservation (`submitted == traded + canceled + resting`) under
-  multi-threaded load and passes under ThreadSanitizer (`tsan` preset,
-  verified on macOS arm64).
+Two engines with identical matching semantics:
+
+- **`MatchingEngine<Book>`** — one engine-wide mutex. Correct, simple,
+  the contention baseline.
+- **`ShardedMatchingEngine<Book>`** — one mutex per symbol; order ids
+  embed the symbol index (O(1) cancel routing, no shared index); 64
+  hash buckets for the symbol table; fixed 65536-symbol shard array;
+  per-shard sequences assigned under the shard lock (price-time priority
+  stays exact). Measured: 47.9 M ops/s at 4 threads vs 5.1 M ops/s for
+  the global engine at the same thread count, with p99.9 held at 84 ns
+  (see docs/performance-analysis.md Experiment 5; design history in
+  docs/design-decisions.md D13).
+
+Both engines: `OrderBook` is **not** thread-safe — the engine owns the
+locking. Trade callbacks run under the (shard) lock: order preserved
+within a symbol, unspecified across symbols. Property tests
+(`ConcurrentSubmissionsPreserveBookInvariants`,
+`tests/integration/test_engine_concurrency.cpp` — parameterized over all
+four engine/book combinations) verify conservation under multi-threaded
+load and pass under ThreadSanitizer.
 
 ## Market data (Phase 4)
 

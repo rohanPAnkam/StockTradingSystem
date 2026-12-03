@@ -31,6 +31,7 @@
 #include "exchange/engine.h"
 #include "exchange/fast_order_book.h"
 #include "exchange/order_book.h"
+#include "exchange/sharded_engine.h"
 
 #include "workload.h"
 
@@ -42,6 +43,7 @@ using WorkMode = WorkloadMode;
 
 struct Config {
     std::string book{"reference"};
+    std::string engine{"global"}; // "global" | "sharded"
     std::string mode{"add_cross"};
     std::size_t depth{100};
     unsigned threads{1};
@@ -145,13 +147,14 @@ Percentiles compute_percentiles(std::vector<std::uint64_t> latencies) {
 }
 
 // ---------------------------------------------------------------------------
-// Runner
+// Runner (templated on the engine; book comes from Engine::BookType)
 // ---------------------------------------------------------------------------
-template <typename Book>
+template <typename Engine>
 Result run_workload(const Config& cfg, WorkMode mode) {
+    using Book = typename Engine::BookType;
     constexpr std::uint64_t kWarmup = 100'000;
 
-    MatchingEngine<Book> engine;
+    Engine engine;
     std::vector<std::thread> threads;
     std::vector<std::vector<std::uint64_t>> per_thread_latencies(cfg.threads);
 
@@ -222,7 +225,7 @@ Result run_workload(const Config& cfg, WorkMode mode) {
     }
 
     Result result;
-    result.book = cfg.book;
+    result.book = cfg.engine == "sharded" ? "sharded/" + cfg.book : cfg.book;
     result.mode = cfg.mode;
     result.depth = cfg.depth;
     result.threads = cfg.threads;
@@ -298,6 +301,7 @@ const char* kCsvHeader =
 void usage() {
     std::printf(
         "usage: latency_bench --book=reference|optimized\n"
+        "                     [--engine=global|sharded]\n"
         "                     --mode=add_cross|add_resting|market_sweep|"
         "cancel|mixed\n"
         "                     [--depth=100] [--threads=1] [--ops=1000000]\n"
@@ -313,6 +317,8 @@ bool parse_config(int argc, char** argv, Config& config) {
         const std::string value(eq + 1);
         if (key == "--book") {
             config.book = value;
+        } else if (key == "--engine") {
+            config.engine = value;
         } else if (key == "--mode") {
             config.mode = value;
         } else if (key == "--depth") {
@@ -332,6 +338,7 @@ bool parse_config(int argc, char** argv, Config& config) {
         }
     }
     if (config.book != "reference" && config.book != "optimized") return false;
+    if (config.engine != "global" && config.engine != "sharded") return false;
     if (config.mode != "add_cross" && config.mode != "add_resting" &&
         config.mode != "market_sweep" && config.mode != "cancel" &&
         config.mode != "mixed") {
@@ -366,10 +373,21 @@ int main(int argc, char** argv) {
     const WorkMode mode = parse_mode(config.mode);
 
     Result result;
-    if (config.book == "reference") {
-        result = run_workload<exchange::OrderBook>(config, mode);
+    if (config.book == "reference" && config.engine == "global") {
+        result = run_workload<exchange::MatchingEngine<exchange::OrderBook>>(
+            config, mode);
+    } else if (config.book == "optimized" && config.engine == "global") {
+        result =
+            run_workload<exchange::MatchingEngine<exchange::FastOrderBook>>(
+                config, mode);
+    } else if (config.book == "reference" && config.engine == "sharded") {
+        result =
+            run_workload<exchange::ShardedMatchingEngine<exchange::OrderBook>>(
+                config, mode);
     } else {
-        result = run_workload<exchange::FastOrderBook>(config, mode);
+        result = run_workload<
+            exchange::ShardedMatchingEngine<exchange::FastOrderBook>>(config,
+                                                                      mode);
     }
 
     const Percentiles percentiles =

@@ -24,11 +24,18 @@ code.
 
 ## Concurrency
 
-- **Single engine-wide mutex.** All symbols serialize through one lock;
-  measured contention collapse at 4-8 threads (see
-  `docs/performance-analysis.md`). Per-symbol sharding is under
-  evaluation.
-- **Trade callbacks run under the engine lock.** Sinks must not block or
+- **MatchingEngine: single engine-wide mutex.** All symbols serialize
+  through one lock; measured contention collapse at 4-8 threads (see
+  `docs/performance-analysis.md`).
+- **ShardedMatchingEngine:** per-symbol mutexes, but
+  - **same-symbol hot spots serialize** on one shard mutex (no benefit
+    over the global engine there, plus ~10-15 ns/op overhead);
+  - **order ids are not dense** (symbol index embedded in the high 32
+    bits); 2^32 orders per symbol before id wrap;
+  - **65536 symbols maximum** (`kMaxSymbols`; exceeding it rejects
+    orders with `RejectReason::SymbolLimitReached`);
+  - cross-symbol trade delivery order is unspecified.
+- **Trade callbacks run under the (shard) lock.** Sinks must not block or
   re-enter the engine (documented on `ITradeSink`).
 - **Introspection APIs are not thread-safe.** `book()`, `symbol_index()`,
   `has_symbol()`, counters: call when quiesced.

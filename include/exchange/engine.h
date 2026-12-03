@@ -32,6 +32,8 @@ namespace exchange {
 template <typename Book = OrderBook>
 class MatchingEngine {
 public:
+    using BookType = Book;
+
     explicit MatchingEngine(ITradeSink* trade_sink = nullptr)
         : trade_sink_(trade_sink) {}
 
