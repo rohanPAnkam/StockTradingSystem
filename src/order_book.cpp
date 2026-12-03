@@ -143,13 +143,19 @@ CancelResult OrderBook::cancel(OrderId id) {
     const Locator& locator = locator_it->second;
     const Quantity removed = locator.node->remaining;
 
-    LevelMap& book = locator.side == Side::Buy ? bids_ : asks_;
-    locator.level->second.erase(locator.node);
-    if (locator.level->second.empty()) {
-        book.erase(locator.level);
+    // Copy everything we need out of the locator before erasing it:
+    // `locator` is a reference into locators_, which is modified below.
+    const Side side = locator.side;
+    const LevelMap::iterator level = locator.level;
+    const Level::iterator node = locator.node;
+
+    LevelMap& book = side == Side::Buy ? bids_ : asks_;
+    level->second.erase(node);
+    if (level->second.empty()) {
+        book.erase(level);
     }
     locators_.erase(locator_it);
-    resting_qty_[side_index(locator.side)] -= removed;
+    resting_qty_[side_index(side)] -= removed;
 
     result.status = CancelStatus::Canceled;
     result.removed_qty = removed;
