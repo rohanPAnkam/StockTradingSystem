@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="560" viewBox="0 0 1040 560">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="30" y="60" width="170" height="380" rx="10" fill="none" stroke="#9db8d2" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="42" y="80" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f4e79" font-weight="bold">Clients</text>
+<rect x="250" y="40" width="420" height="430" rx="10" fill="none" stroke="#9db8d2" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="262" y="60" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f4e79" font-weight="bold">Core (matching engine)</text>
+<rect x="730" y="60" width="270" height="380" rx="10" fill="none" stroke="#9db8d2" stroke-width="1.2" stroke-dasharray="5,4"/>
+<text x="742" y="80" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1f4e79" font-weight="bold">Market data (Phase 4)</text>
+<rect x="60" y="100" width="110" height="60" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="115.0" y="134.68" font-family="Menlo, Monaco, monospace" font-size="13" fill="#1a1a1a" text-anchor="middle">Trader A</text>
+<rect x="60" y="210" width="110" height="60" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="115.0" y="244.68" font-family="Menlo, Monaco, monospace" font-size="13" fill="#1a1a1a" text-anchor="middle">Trader B</text>
+<rect x="60" y="310" width="110" height="60" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="115.0" y="344.68" font-family="Menlo, Monaco, monospace" font-size="13" fill="#1a1a1a" text-anchor="middle">Trader C</text>
+<rect x="300" y="80" width="320" height="90" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="460.0" y="114.0" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">MatchingEngine<Book></text>
+<text x="460.0" y="129.5" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">id / sequence · mutex</text>
+<text x="460.0" y="145.0" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">symbol routing</text>
+<rect x="300" y="230" width="300" height="70" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="450.0" y="261.82" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1a1a1a" text-anchor="middle">OrderBook "AAPL"</text>
+<text x="450.0" y="276.82" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1a1a1a" text-anchor="middle">(reference)</text>
+<rect x="310" y="330" width="320" height="70" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="470.0" y="361.82" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1a1a1a" text-anchor="middle">FastOrderBook "MSFT"</text>
+<text x="470.0" y="376.82" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1a1a1a" text-anchor="middle">(optimized)</text>
+<rect x="760" y="110" width="210" height="90" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="865.0" y="151.75" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">MarketDataPublisher</text>
+<text x="865.0" y="167.25" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">bounded client queues</text>
+<rect x="760" y="300" width="210" height="90" rx="8" fill="#eef4fb" stroke="#2c5f8a" stroke-width="1.6"/>
+<text x="865.0" y="341.75" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">FeedHandler</text>
+<text x="865.0" y="357.25" font-family="Helvetica, Arial, sans-serif" font-size="12.5" fill="#1a1a1a" text-anchor="middle">decode · book reconstruction</text>
+<line x1="170" y1="130" x2="300" y2="130" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="300,130 291,125 291,135" fill="#2c5f8a"/>
+<line x1="170" y1="340" x2="300" y2="340" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="300,340 291,335 291,345" fill="#2c5f8a"/>
+<line x1="170" y1="240" x2="300" y2="240" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="300,240 291,235 291,245" fill="#2c5f8a"/>
+<rect x="178.0" y="194" width="114.0" height="20" fill="#ffffff"/>
+<text x="235" y="209" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555" text-anchor="middle">submit / cancel</text>
+<line x1="620" y1="110" x2="758" y2="110" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="758,110 749,105 749,115" fill="#2c5f8a"/>
+<rect x="632.0" y="84" width="114.0" height="20" fill="#ffffff"/>
+<text x="689" y="99" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555" text-anchor="middle">events + trades</text>
+<line x1="380" y1="170" x2="380" y2="228" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="380,228 371,223 371,233" fill="#2c5f8a"/>
+<rect x="405.0" y="184" width="46.0" height="20" fill="#ffffff"/>
+<text x="428" y="199" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555" text-anchor="middle">match</text>
+<line x1="610" y1="170" x2="610" y2="328" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="610,328 601,323 601,333" fill="#2c5f8a"/>
+<rect x="635.0" y="234" width="46.0" height="20" fill="#ffffff"/>
+<text x="658" y="249" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555" text-anchor="middle">match</text>
+<line x1="865" y1="200" x2="865" y2="298" stroke="#2c5f8a" stroke-width="1.8"/>
+<polygon points="865,298 856,293 856,303" fill="#2c5f8a"/>
+<rect x="840.6" y="234" width="154.79999999999998" height="20" fill="#ffffff"/>
+<text x="918" y="249" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555" text-anchor="middle">TCP, length-delimited</text>
+<text x="30" y="540" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#555555">Simplified exchange matching engine — price-time priority, continuous matching, GTC/IOC/FOK, streamed market data without snapshot/replay.</text>
+</svg>

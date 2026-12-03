@@ -1,0 +1,27 @@
+flowchart LR
+    subgraph Clients
+        A[Trader A]
+        B[Trader B]
+        C[Trader C]
+    end
+
+    subgraph Core
+        ME[MatchingEngine&lt;Book&gt;\nsymbol routing / ids / lock]
+        subgraph Books
+            OB1[OrderBook AAPL]
+            OB2[FastOrderBook MSFT]
+        end
+    end
+
+    subgraph MarketData
+        MD[MarketDataPublisher\nbounded client queues]
+        FH[FeedHandler\nbook reconstruction]
+    end
+
+    A -->|"submit / cancel"| ME
+    B -->|"submit / cancel"| ME
+    C -->|"submit / cancel"| ME
+    ME --> OB1
+    ME --> OB2
+    ME -->|"trades (ITradeSink)"| MD
+    MD -->|"TCP, length-delimited"| FH

@@ -1,24 +1,29 @@
 # Exchange Matching Engine
 
 A simplified exchange matching engine in C++20: limit/market orders,
-cancellations, partial fills, and price-time priority matching — with unit
-and integration tests, reproducible benchmarks, a latency analysis pipeline,
-and a socket-based market data interface.
+cancellations, partial fills, price-time priority matching — with unit and
+integration tests, reproducible benchmarks, latency percentile analysis, a
+Linux perf workflow, and a socket-based market data interface.
 
 ## Status
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Order management (limit, market, cancel, partial fills) | ✅ |
+| 1 | Order management (limit, market, cancel, partial fills, GTC/IOC/FOK) | ✅ |
 | 2 | Matching engine (price-time priority, bid/ask books, trades) | ✅ |
-| 3 | Performance optimization (allocations, cache, data structures, contention) | 🔨 |
-| 4 | Market data publisher + feed handler (sockets) | 🔜 |
-| 5 | Benchmarks, latency percentiles, perf scripts, documentation | 🔨 |
+| 3 | Performance optimization (allocations, cache, data structures, contention) | ✅ |
+| 4 | Market data publisher + feed handler (TCP sockets) | ✅ |
+| 5 | Benchmarks (throughput, p50/p99/p99.9), perf scripts, documentation | ✅ |
+
+Headline number (Apple M2, release build, `add_cross` @ depth 100):
+**16.5 M ops/s single-threaded, p50 42 ns, p99 84 ns, p99.9 166 ns**.
+Full analysis: [docs/performance-analysis.md](docs/performance-analysis.md).
 
 ## Building
 
-Requirements: CMake ≥ 3.21, Ninja, a C++20 compiler. GoogleTest and Google
-Benchmark are fetched automatically by CMake.
+Requirements: CMake ≥ 3.21, Ninja, a C++20 compiler, POSIX sockets
+(Linux/macOS). GoogleTest and Google Benchmark are pinned and fetched by
+CMake automatically.
 
 ```bash
 cmake --preset debug          # configure (Debug)
@@ -26,25 +31,80 @@ cmake --build --preset debug  # build
 ctest --preset debug          # run tests
 ```
 
-Other presets: `release`, `relwithdebinfo`, `asan`, `tsan`,
-`release-native` (Linux only, `-march=native`).
+Presets: `debug`, `release`, `relwithdebinfo`, `asan` (ASan+UBSan),
+`tsan` (ThreadSanitizer), `release-native` (Linux x86, `-march=native`,
+`-fno-omit-frame-pointer` for perf).
+
+## Quick start (market data demo)
+
+```bash
+# terminal 1 — publisher waits for a subscriber, then runs a session
+./build/debug/md_publisher_demo --port=5555
+
+# terminal 2 — connect and watch the feed + reconstructed top-of-book
+./build/debug/md_feed_handler 127.0.0.1 5555
+```
+
+## Benchmarks
+
+```bash
+./scripts/run_benchmarks.sh
+```
+
+Produces `bench_results/` (git-ignored): Google Benchmark JSON, latency CSV
+(throughput + p50/p90/p99/p99.9 per workload), and a Markdown report.
+Linux perf workflow: `scripts/bench_linux.sh` (see
+[docs/benchmark-methodology.md](docs/benchmark-methodology.md)).
 
 ## Layout
 
 ```
-include/exchange/   public headers (types, order, trade, order_book, engine)
-src/                order book implementation
-tests/unit/         GoogleTest unit tests
-tests/integration/  end-to-end scenarios + concurrency property test
-benchmarks/         Google Benchmark micro-benchmarks
-tools/              latency harness
-scripts/            benchmark + perf scripts, Python analysis
-docs/               architecture, performance analysis, methodology
-legacy/             previous simulator code (kept for reference)
+include/exchange/      public headers: types, order, trade, order_book,
+                       fast_order_book, engine, small_vector, md/
+src/                   reference + optimized book, market data (protocol,
+                       publisher, feed handler)
+tests/unit/            GoogleTest unit tests (incl. typed tests over both
+                       book implementations, wire protocol roundtrips)
+tests/integration/     golden scenario, concurrency property test,
+                       market data end-to-end over real sockets
+benchmarks/            Google Benchmark suite + shared workload driver
+tools/                 latency harness (percentiles), publisher demo,
+                       feed handler
+scripts/               benchmark pipeline, Linux perf, Python analyzer,
+                       diagram generator
+docs/                  architecture (+ diagram), performance analysis,
+                       benchmark methodology
+legacy/                earlier simulator code, kept for reference
 ```
+
+## Design highlights
+
+- Fixed-point prices (int64, 4 decimals); engine-assigned ids and arrival
+  sequences make "time priority" exact — no wall-clock comparisons.
+- Continuous matching: best price first, earliest sequence first, trades at
+  the maker's price. Market orders sweep; FOK is atomic; IOC discards the
+  remainder.
+- Two book implementations behind one interface, both covered by the same
+  typed test suite: a reference `std::map`/`std::list` book and an optimized
+  arena + intrusive-list book (`FastOrderBook`) with no per-order
+  allocation. A sorted-level-vector prototype was measured and rejected —
+  see [docs/performance-analysis.md](docs/performance-analysis.md).
+- Market data: binary length-delimited TCP protocol, bounded per-client
+  queues with a slow-consumer policy, feed-side book reconstruction with
+  sequence-gap detection.
+- Single engine-wide mutex; contention scaling measured (1/2/4/8 threads)
+  and sharding options documented.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+  ([diagram](docs/diagrams/architecture.svg),
+  [mermaid source](docs/diagrams/architecture.mmd))
 - [Performance analysis](docs/performance-analysis.md)
 - [Benchmark methodology](docs/benchmark-methodology.md)
+
+## Scope (documented simplifications)
+
+No self-trade prevention, no priority queues beyond price-time, market data
+has no snapshot/replay or auth, cancellation is O(#symbols), and the engine
+is locked by one mutex. These are called out in the docs where relevant.

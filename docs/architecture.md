@@ -4,6 +4,12 @@ This document describes the design of the simplified exchange matching
 engine. It covers the core (order management + matching), the performance
 considerations of Phase 3, and the market data interface of Phase 4.
 
+![Architecture diagram](diagrams/architecture.svg)
+
+Diagram sources: [mermaid](diagrams/architecture.mmd) ·
+[SVG](diagrams/architecture.svg) (regenerate with
+`python3 scripts/gen_architecture_svg.py`).
+
 ## Overview
 
 ```mermaid
@@ -41,9 +47,13 @@ flowchart LR
 | Component | File | Responsibility |
 |---|---|---|
 | `OrderRequest` | `include/exchange/order.h` | Client-facing order: side, type, TIF, symbol, price, quantity |
-| `OrderBook` | `include/exchange/order_book.h`, `src/order_book.cpp` | Single-symbol book: storage, matching, cancellation |
+| `OrderBook` | `include/exchange/order_book.h`, `src/order_book.cpp` | Reference book (std containers): storage, matching, cancellation |
+| `FastOrderBook` | `include/exchange/fast_order_book.h`, `src/fast_order_book.cpp` | Optimized book (arena + intrusive lists), identical semantics |
 | `MatchingEngine<Book>` | `include/exchange/engine.h` | Symbol routing, id/sequence assignment, locking, trade dispatch |
 | `ITradeSink` | `include/exchange/trade.h` | Trade callback used by tests, benchmarks and the market data publisher |
+| `MarketDataPublisher` | `include/exchange/md/publisher.h` | TCP fan-out of engine events |
+| `FeedHandler` | `include/exchange/md/feed_handler.h` | Feed client: decode + book reconstruction |
+| `PublisherBridge` | `include/exchange/md/publisher_bridge.h` | Translates engine results into publications |
 
 ## Data representation
 
@@ -54,19 +64,24 @@ flowchart LR
   assigned by the engine under lock. Sequence is the "time" in price-time
   priority — it orders equal-priced resting orders by arrival.
 
-## Order book storage (Phase 1/2 reference implementation)
+## Order book storage
 
-Per side, a `std::map<Price, Level>` where `Level` is a `std::list<OrderNode>`
-in ascending arrival-sequence order:
+Two implementations behind the same interface (the whole test suite runs
+against both):
 
-- bids: ascending map, best bid read from `rbegin()`
-- asks: ascending map, best ask read from `begin()`
-- O(1) cancel via `std::unordered_map<OrderId, Locator>` holding
-  `{level iterator, node iterator}`.
+- **Reference (`OrderBook`)** — per side a `std::map<Price, Level>` where
+  `Level` is a `std::list<OrderNode>`; O(1) cancel via an order-id locator
+  map. Correct and simple; every order touches several heap allocations.
+- **Optimized (`FastOrderBook`, Phase 3)** — order nodes in a flat arena
+  (`std::vector<Node>` + free list), each level an intrusive doubly linked
+  list threaded through the arena by 32-bit pool indices, levels in a
+  `std::map` for O(log L) insert/erase. No per-order allocation.
 
-This design favors correctness and clarity. Phase 3 replaces the node-based
-containers with an arena + intrusive lists + a sorted level vector and
-quantifies the difference (see `docs/performance-analysis.md`).
+A flat sorted level *vector* was prototyped and measured: sweeps were
+cache-friendly, but mid-book inserts shifted the whole vector tail (at 10k
+levels one add moved ~80 KB), collapsing add throughput to ~30% of the
+reference book. The final design keeps map levels. Full experiment numbers:
+`docs/performance-analysis.md`.
 
 ## Matching rules (Phase 2)
 
@@ -105,7 +120,57 @@ quantifies the difference (see `docs/performance-analysis.md`).
 
 ## Market data (Phase 4)
 
-A `MarketDataPublisher` subscribes to engine events (adds, cancels,
-executions) and fans them out over TCP to `FeedHandler` processes. See
-`docs/architecture.md#market-data` section (added in Phase 4) for protocol
-details.
+### Wire protocol
+
+A stream of length-delimited binary messages over TCP:
+
+```
++-----------------+  4 bytes  magic 0x4D444531 ("MDE1")
+| Header          |  2 bytes  version (1)
+|                 |  2 bytes  message type
+|                 |  4 bytes  payload length
+|                 |  8 bytes  publisher sequence number
++-----------------+
+| Payload         |  OrderAdded | OrderCanceled | Trade (fixed layout)
++-----------------+
+```
+
+All integers little-endian (compile-time checked; x86-64/ARM64 hosts).
+Message types: `OrderAdded` (resting remainder), `OrderCanceled`, `Trade`
+(maker/taker ids, price, qty, taker side).
+
+### Publisher
+
+- Engine events are published from the engine thread via
+  `PublisherBridge::on_submit/on_cancel`; each publish appends one encoded
+  envelope to every connected client's queue.
+- A dedicated thread runs `MarketDataPublisher::run()`: `poll()`-based
+  accept + non-blocking sends.
+- **Slow-consumer policy**: a client whose queue exceeds
+  `max_buffered_bytes()` (1 MiB default) is disconnected rather than
+  stalling the feed for everyone.
+- Scope: streaming only — no snapshot/replay, no auth. A client that
+  connects late simply misses earlier messages (the demo waits for the
+  first subscriber).
+
+### Feed handler
+
+`FeedHandler` connects, frames the stream, decodes messages, and
+reconstructs per-symbol top-of-book state:
+
+- `OrderAdded` inserts a resting order; `Trade` decrements the **maker**
+  (publication order is trades first, taker's `OrderAdded` after — the
+  taker never needs a decrement); `OrderCanceled` removes the remainder.
+- Per-symbol aggregated level maps give best bid/ask with quantity.
+- Sequence continuity is validated; gaps are counted and reported.
+- Verified end-to-end by `tests/integration/test_market_data.cpp`, which
+  drives a real engine over a real socket and compares the reconstructed
+  books with the engine's books.
+
+### Demo
+
+```
+./build/debug/md_publisher_demo --port=5555   # waits for a subscriber,
+                                              # then runs a scripted session
+./build/debug/md_feed_handler 127.0.0.1 5555  # prints feed + top-of-book
+```
