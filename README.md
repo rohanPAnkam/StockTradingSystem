@@ -115,6 +115,7 @@ legacy/                earlier simulator code, kept for reference
   [mermaid source](docs/diagrams/architecture.mmd))
 - [Performance analysis](docs/performance-analysis.md)
 - [Benchmark methodology](docs/benchmark-methodology.md)
+- [Beginner's guide (start here)](docs/beginners-guide.md)
 - [Linux validation runbook](docs/linux-validation.md)
 - [Source-code audit](docs/audit-report.md)
 - [Final pre-publication review](docs/final-review.md)
