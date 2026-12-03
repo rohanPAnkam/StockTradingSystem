@@ -102,6 +102,9 @@ legacy/                earlier simulator code, kept for reference
   [mermaid source](docs/diagrams/architecture.mmd))
 - [Performance analysis](docs/performance-analysis.md)
 - [Benchmark methodology](docs/benchmark-methodology.md)
+- [Source-code audit](docs/audit-report.md)
+- [Design decisions](docs/design-decisions.md)
+- [Known limitations](docs/known-limitations.md)
 
 ## Scope (documented simplifications)
 

@@ -1,0 +1,162 @@
+# Design Decisions
+
+Every significant design choice, why it was made, and what was rejected.
+Decisions are ordered chronologically; each references its evidence.
+
+## D1. Fixed-point prices (`int64_t`, scale 10⁴)
+
+**Decision:** prices are integer ticks, never floating point, in the
+matching path.
+
+**Why:** exact comparisons and arithmetic (a FP cross-check that returns
+the wrong answer at the tick boundary is a trading bug), branch-free
+comparisons, half the cache footprint of a `double`.
+
+**Rejected:** `double` prices (legacy simulator used them) — rounding
+ambiguity at equality (`price >= best_ask` on floats invites off-by-one
+crossing errors).
+
+## D2. Sequence numbers as time priority
+
+**Decision:** an engine-wide monotonically increasing `Sequence` assigned
+under lock orders equal-priced resting orders.
+
+**Why:** exact, total, and reproducible — no clock resolution problems
+(the legacy simulator's `std::time(nullptr)` had 1-second granularity,
+which makes same-second price-time priority undefined).
+
+## D3. Continuous matching, trades at maker price
+
+**Decision:** orders cross immediately; the resting (maker) order's price
+is the trade price.
+
+**Why:** standard exchange semantics; the maker-price rule rewards
+liquidity provision and is what real venues do.
+
+## D4. Two book implementations behind one interface
+
+**Decision:** keep the reference `OrderBook` (std containers) as the
+specification, and a `FastOrderBook` (arena + intrusive lists) as the
+optimization, both under the same typed test suite; `MatchingEngine` is
+templated on the book.
+
+**Why:** the reference book is the correctness oracle; the optimized book
+is validated against it by a 5000-op randomized equivalence test
+(`tests/integration/test_invariants.cpp`), not by trusting its own tests.
+
+**Rejected:** replacing the reference book with the optimized one —
+removes the oracle and the experiment baseline.
+
+## D5. Sorted level vector — rejected with data
+
+**Decision:** `FastOrderBook` stores price levels in a `std::map`, not a
+sorted vector.
+
+**Why rejected:** the flat vector made sweeps cache-friendly but O(L)
+mid-vector inserts shifted the whole tail: at 10,000 levels one add
+moved ~80 KB and throughput collapsed to 0.33x (add_resting) and 0.08x
+(cancel) of the reference book. Measured during Phase 3, recorded in
+`docs/performance-analysis.md` as a historical prototype run. Real books
+insert near the spread, but a simplified engine must not have a
+pathological input.
+
+**Accepted cost:** O(log L) level insert/erase via the map — identical
+big-O to the reference book.
+
+## D6. SmallVector for trade results
+
+**Decision:** `AddResult::trades` (and `depleted_makers`) use inline
+storage for up to 4 elements.
+
+**Why:** most orders execute 0-2 trades; the common path performs zero
+heap allocations in the result. Beyond 4 (multi-level sweeps) it spills
+to the heap — bounded, rare, and correct.
+
+**Rejected:** `std::vector<Trade>` — one allocation per crossing order.
+
+## D7. Trade sink invoked under the engine lock
+
+**Decision:** `ITradeSink::on_trade` is called synchronously from
+`submit()` while the engine lock is held; the contract documents that
+sinks must not block or re-enter the engine.
+
+**Why:** preserves the total execution-order guarantee across threads
+(observable ordering of trades matches matching order exactly), which
+tests and the market-data pipeline rely on. Moving delivery out of the
+lock would make cross-thread trade ordering racy.
+
+**Rejected:** post-unlock delivery — trades the ordering guarantee for
+re-entrancy safety; no in-tree sink needs re-entrancy. If one ever does,
+the fix is a per-engine delivery queue, not per-call deferral.
+
+## D8. O(1) cancellation via an exactly-maintained id index
+
+**Decision:** the engine keeps `OrderId -> SymbolIndex`; books report
+fully-depleted maker ids in `AddResult::depleted_makers`, so the index
+is pruned exactly and never accumulates stale entries.
+
+**Why:** O(1) cancel vs the previous O(#symbols) scan; exact pruning
+means no unbounded memory growth for cancel-free workloads (a stale
+entry per fully-matched order would otherwise accumulate forever).
+
+**Rejected:** (a) scan all books per cancel (simple but O(S));
+(b) lazy pruning on cancel attempts only (stale entries for orders that
+are never canceled — unbounded growth);
+(c) id → {symbol, order-node} index shared with the book (couples engine
+and book lifetimes; the depleted-makers report keeps them decoupled).
+
+## D9. Market data: binary length-delimited protocol, no snapshot
+
+**Decision:** 20-byte header (magic/version/type/length/seq) + fixed-size
+payloads, little-endian, explicit byte-wise serialization; the publisher
+streams only (no snapshot/replay) with bounded per-client queues and a
+slow-consumer disconnect policy.
+
+**Why:** explicit serialization avoids struct-padding/ABI coupling; fixed
+payloads keep the decoder simple and auditable; bounded queues prevent
+one slow subscriber from stalling the feed.
+
+**Rejected:** raw `struct` memcpy on the wire (padding, endianness,
+layout coupling); unbounded queues or blocking writes (one slow client
+stalls everyone).
+
+**Open:** snapshot + bounded replay (planned; see
+`docs/known-limitations.md`).
+
+## D10. Benchmark instrumentation: manual timing around one engine call
+
+**Decision:** Google Benchmark loops use `UseManualTime()` +
+`SetIterationTime()` around exactly one engine call, with the same
+`steady_clock` as the latency harness.
+
+**Why:** the original loop timed `PauseTiming()`/`ResumeTiming()` +
+framework bookkeeping (~575 ns of harness overhead), so Google Benchmark
+reported ~586 ns/op for an engine call the harness measured at ~42 ns —
+a 10x self-contradiction. After the fix both instruments agree at
+~42-50 ns/op. See `docs/audit-report.md` section 5.
+
+**Rejected:** keeping the automatic timer and hoisting upkeep differently
+— the paused region would still be the cheap part while pause/resume
+stays timed.
+
+## D11. Single engine-wide mutex (current) — sharding under evaluation
+
+**Decision:** one mutex serializes all submits/cancels; contention scaling
+measured at 1/2/4/8 threads (16.5 → 4.8 M ops/s, p99.9 166 ns → 76 µs).
+
+**Why:** correctness first; the measured collapse quantifies the ceiling.
+Per-symbol sharding is the next phase and will be benchmarked against
+this baseline before adoption.
+
+**Rejected (for now):** lock-free matching — order-of-magnitude more
+complexity for a simplified engine; SPSC + single-owner matching — a
+separate experimental architecture, not the mainline.
+
+## D12. Sanitizer-first development
+
+**Decision:** every change runs ASan+UBSan and TSan before merging;
+`relwithdebinfo` keeps `-DNDEBUG` so profiled builds match release.
+
+**Evidence:** sanitizers caught a real use-after-erase in
+`OrderBook::cancel` during Phase 2 and validated the SmallVector
+move-assignment leak fix via LeakSanitizer.

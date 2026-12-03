@@ -1,0 +1,75 @@
+# Known Limitations
+
+This project is a **performance-oriented educational exchange matching
+engine**, not production-grade HFT infrastructure. The limitations below
+are deliberate scope boundaries; each is called out where relevant in the
+code.
+
+## Matching semantics
+
+- **No self-trade prevention.** Orders have no participant identity; the
+  engine will happily match two orders from the same account.
+- **No order modification.** Orders are add/cancel only; no
+  quantity-reduce/increase or price modification (a future phase).
+- **No priority beyond price-time.** No pro-rata, no maker-taker fee
+  logic, no hidden/iceberg orders, no pegged orders, no auction phases.
+- **No risk controls.** No maximum order quantity, price collars,
+  per-account exposure limits, or rate limits beyond rejecting
+  non-positive prices and zero quantities.
+- **Order-id and sequence counters wrap at 2⁶⁴** (unreachable in practice;
+  asserted pool limits guard the book-side index width).
+- **Book-level APIs assume unique order ids.** The engine guarantees
+  uniqueness; calling `OrderBook::add` directly with a duplicate id
+  triggers an assertion in debug builds and is undefined otherwise.
+
+## Concurrency
+
+- **Single engine-wide mutex.** All symbols serialize through one lock;
+  measured contention collapse at 4-8 threads (see
+  `docs/performance-analysis.md`). Per-symbol sharding is under
+  evaluation.
+- **Trade callbacks run under the engine lock.** Sinks must not block or
+  re-enter the engine (documented on `ITradeSink`).
+- **Introspection APIs are not thread-safe.** `book()`, `symbol_index()`,
+  `has_symbol()`, counters: call when quiesced.
+- **No lock-free structures.** Deliberately; correctness first.
+
+## Market data
+
+- **No snapshot.** A client that connects late sees only messages
+  published after it connects; the feed handler cannot detect that its
+  reconstructed book is incomplete.
+- **No replay.** Sequence gaps are counted and reported, but missed
+  messages are not recovered; the reconstructed book after a gap is
+  stale.
+- **Reconnect resets state** (correct, but lossy): the handler restarts
+  book reconstruction from the reconnect point.
+- **No authentication/encryption**; plain TCP, loopback/demo use.
+- **No per-client message filtering**; every client receives every
+  message.
+- **Slow-consumer policy is disconnect** (bounded queues), not
+  back-pressure to the engine.
+- **Unbounded client count** (memory is bounded per client, but the
+  number of clients is not capped).
+- **Dropped messages are indistinguishable from never-published ones**
+  when a client connects late — a snapshot/replay phase is planned to
+  close this gap.
+
+## Benchmarking
+
+- **macOS numbers are indicative.** Taken on Apple M2 with background
+  load; `steady_clock` latencies are quantized to the 41.7 ns tick.
+  Linux `perf` runs (scripts/bench_linux.sh) are the publication-quality
+  path and remain to be executed on the target Linux box.
+- **The sorted-vector prototype data is historical** (the variant no
+  longer exists in the tree); it cannot be reproduced by the current
+  pipeline.
+- **Cross-platform latency comparison is invalid**; only same-machine,
+  same-run comparisons are claimed.
+
+## Platform
+
+- **POSIX only** (Linux/macOS): sockets, poll, sysctl. No Windows
+  support.
+- **Little-endian hosts assumed** for the wire protocol (compile-time
+  checked; x86-64 and ARM64 are little-endian).

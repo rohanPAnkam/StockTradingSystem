@@ -43,6 +43,27 @@ Two book implementations are measured with identical workloads:
   prototyped and rejected (O(L) mid-insert shifts at high depth); it is
   not part of the shipped code — see `docs/performance-analysis.md`.
 
+## Measurement boundaries
+
+The two instruments measure the **same boundary** with the **same clock**
+(after the Phase-0 audit fix; see `docs/audit-report.md` section 5):
+
+| Instrument | Timed region |
+|---|---|
+| `latency_bench` | `now(); engine_op(); now()` — one engine call, upkeep excluded, 100k-op warmup |
+| `micro_benchmarks` | `UseManualTime()` + `SetIterationTime()` around exactly one engine call with `steady_clock` — identical instrumentation |
+
+Before the fix, the Google Benchmark loop left `PauseTiming()`/
+`ResumeTiming()` (~575 ns of framework overhead) inside the timed region,
+reporting ~586 ns/op for a call the harness measured at ~42 ns. Today
+both instruments agree at roughly 42-50 ns/op for `add_cross` at depth
+100, and `items_per_second` reflects the manual time.
+
+Throughput (`ops/s`) in the harness is wall time of the whole measured
+loop (including the untimed upkeep work amortized across iterations), so
+it is an end-to-end rate; mean latency is the per-call cost. The two are
+related by `throughput ≈ 1 / (mean + upkeep_amortization)`.
+
 ## Latency harness
 
 `latency_bench` measures per-operation latency with `std::chrono::

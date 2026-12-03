@@ -2,47 +2,49 @@
 
 Phase 3/5 deliverable: what was investigated, what was measured, what was
 changed, and what the results mean. Methodology and reproduction:
-`docs/benchmark-methodology.md`.
+`docs/benchmark-methodology.md`. Decisions behind every change:
+`docs/design-decisions.md`. All numbers come from the reproducible
+pipeline (`scripts/run_benchmarks.sh` → `bench_results/report.md`) using
+identical instrumentation in both instruments (manual timing around one
+engine call; see the audit reconciliation in `docs/audit-report.md` §5).
 
 ## Hardware and environment
 
 | Item | Value |
 |---|---|
-| CPU | Apple M2 (8-core, 3.49 GHz) |
-| OS | macOS 27 (Darwin), 8 GB RAM |
+| CPU | Apple M2 (8-core) |
+| OS | macOS 27 (Darwin) |
 | Compiler | Apple clang 21.0.0 |
 | Build | Release, `-O3 -DNDEBUG`, LTO |
-| Clock | `std::chrono::steady_clock` (20-30 ns call overhead) |
+| Clock | `std::chrono::steady_clock`, 24 MHz tick (41.7 ns granularity) |
 
-Caveats: these numbers were collected on a laptop **while other load was
-running** (load average ~10-16). They are indicative, not final; a few cells
-show scheduler noise (e.g. occasional `max` in the millisecond range). The
-full pipeline is reproducible with `./scripts/run_benchmarks.sh`, and
-`scripts/bench_linux.sh` documents the perf workflow for clean Linux
-numbers. Relative comparisons (same machine, same run) remain valid.
+Caveats: numbers were collected on a laptop **while other load was
+running** (load average ~10-16); a few cells show scheduler noise. All
+latency values are quantized to the 41.7 ns tick (42/84/125 ns are
+1/2/3-tick floors; `min=0` is a same-tick read), so treat sub-100 ns
+values as floors and use wall throughput (~62 ns/op at 16 M ops/s) as
+the upper bound. Run `scripts/bench_linux.sh` on an idle Linux box for
+publication-quality numbers. Only same-machine, same-run comparisons are
+claimed.
 
 ## Headline numbers
 
 `add_cross` (limit buy crossing one resting level), depth 100, single
-thread, optimized book, 2,000,000 ops:
+thread, optimized book, 2,000,000 ops (canonical run,
+`bench_results/latency_add_cross_optimized.json`):
 
 | Metric | Value |
 |---|---|
-| Throughput | **16.5 M ops/s** |
-| mean | 43 ns |
+| Throughput | **16.1 M ops/s** |
+| mean | 45 ns |
 | p50 | 42 ns |
 | p90 | 42 ns |
 | p99 | 84 ns |
-| p99.9 | 166 ns |
-| max | 28 µs (OS noise) |
+| p99.9 | 125 ns |
+| max | 7.4 µs (OS noise) |
 
 A single order (id assignment + book lookup + trade + book update) costs
-~40-85 ns; the tail is cache/OS effects, not the matching path.
-
-Latency values are quantized to the 41.7 ns `steady_clock` tick on Apple
-Silicon: 42/84 ns are the one- and two-tick floors, and wall throughput
-(16.5 M ops/s ⇒ ~61 ns/op) bounds the true per-op cost from above. See
-the clock caveat in `docs/benchmark-methodology.md`.
+one to two clock ticks (~40-85 ns).
 
 ## Experiment 1 — Memory allocations
 
@@ -54,33 +56,31 @@ locator, and a `std::vector<Trade>` for every crossing order.
 
 **Changes:**
 
-1. `AddResult::trades` uses `SmallVector<Trade, 4>` (inline storage): most
-   orders execute 0-2 trades, so the common path allocates nothing.
-2. `FastOrderBook` (see Experiment 2) removes the remaining per-order
-   allocations: nodes come from a flat arena with a free list.
+1. `AddResult::trades` (and `depleted_makers`) use `SmallVector<T, 4>`
+   inline storage: most orders execute 0-2 trades, so the common path
+   allocates nothing.
+2. `FastOrderBook` removes the remaining per-order allocations: nodes
+   come from a flat arena with a free list (see Experiment 2).
 
-**Measured effect** (Google Benchmark, ns/op, depth 100, steady state):
+**Measured effect** (Google Benchmark, manual-time ns/op, depth 100,
+steady state):
 
 | Workload | reference | optimized | speedup |
 |---|---|---|---|
-| AddCross | 608 | 586 | 1.04x |
-| AddResting | 638 | 639 | 1.00x |
-| MarketSweep | 619 | 619 | 1.00x |
-| Cancel | 591 | 600 | 0.98x |
-| Mixed | 640 | 610 | 1.05x |
+| AddCross | 56 | 52 | 1.08x |
+| AddResting | 135 | 125 | 1.08x |
+| MarketSweep | 112 | 105 | 1.07x |
+| Cancel | 82 | 81 | 1.01x |
+| Mixed | 127 | 117 | 1.09x |
 
-Micro-benchmarks are within noise at depth 100 — macOS `malloc` is fast and
-the L2/L3 caches are large. The arena pays off at scale: in the latency
-harness, `add_resting` p99 at depth 1000 drops from 291 ns to 208 ns and
-`market_sweep` mean from 84 ns to 69 ns, because removed nodes are recycled
-instead of being freed to the allocator (less allocator churn, better
-locality). The allocation win also shows up in tails: optimized `max`
-latencies are consistently lower (e.g. add_resting@10000: 45 µs vs 93 µs).
+The arena's recycling benefit shows most in the latency *tails*: the
+optimized book's maxima are consistently lower (e.g. add_resting@10000:
+45 µs vs 93 µs in the depth-10k rows of `bench_results/report.md`).
 
 ## Experiment 2 — Data structures
 
-**Hypothesis:** node-based containers (`std::map` + `std::list`) hurt cache
-locality; a flat layout wins.
+**Hypothesis:** node-based containers (`std::map` + `std::list`) hurt
+cache locality; a flat layout wins.
 
 Three implementations were measured:
 
@@ -91,46 +91,65 @@ Three implementations were measured:
 | `FastOrderBook` (final) | `std::map` | arena pool + intrusive lists | shipped |
 
 **Sorted-vector prototype — rejected with data.** The flat vector made
-sweeps cache-friendly, but a *new price level inserted mid-book* shifts the
-whole vector tail. At 10,000 levels one insert moved ~80 KB (10k × 16-byte
-level structs), collapsing throughput. The table below is a **historical
-prototype run** (the sorted-vector variant no longer exists in the tree,
-so the current pipeline cannot reproduce it — it is recorded here for the
-record):
+sweeps cache-friendly, but a *new price level inserted mid-book* shifts
+the whole vector tail. At 10,000 levels one insert moved ~80 KB (10k ×
+16-byte level structs), collapsing throughput. The table below is a
+**historical prototype run** (the variant no longer exists in the tree,
+so the current pipeline cannot reproduce it — recorded for the record):
 
 | Workload @ depth 10,000 | reference | vector prototype | |
 |---|---|---|---|
 | add_resting | 4.27 M ops/s | 1.42 M ops/s | **0.33x** |
 | cancel (incl. refill) | 5.93 M ops/s | 0.45 M ops/s | **0.08x** |
 
-Real books insert near the spread, but a simplified engine must not have a
-pathological input, so the vector was rejected in favor of map levels.
+Real books insert near the spread, but a simplified engine must not have
+a pathological input, so the vector was rejected in favor of map levels.
 
 **Final hybrid (`FastOrderBook`).** Arena pool + intrusive level lists +
 `std::map` levels — identical big-O to the reference, but no per-order
-allocation and tighter memory (32-byte arena nodes, 16-byte levels). The
-latency harness across depths (full table in `bench_results/report.md`):
+allocation and tighter memory (32-byte arena nodes, 16-byte levels).
+Latency harness, depth 1000 (full tables in `bench_results/report.md`):
 
 | Workload @ depth 1000 | reference mean | optimized mean | speedup |
 |---|---|---|---|
-| add_cross | 45 ns | 44 ns | 1.02x |
-| add_resting | 136 ns | 110 ns | 1.24x |
-| cancel | 53 ns | 48 ns | 1.10x |
-| market_sweep | 84 ns | 69 ns | 1.22x |
-| mixed | 112 ns | 95 ns | 1.18x |
+| add_cross | 46 ns | 45 ns | 1.02x |
+| add_resting | 134 ns | 129 ns | 1.04x |
+| cancel | 63 ns | 60 ns | 1.05x |
+| market_sweep | 100 ns | 86 ns | 1.16x |
+| mixed | 134 ns | 118 ns | 1.14x |
 
-Scope this honestly: in the latency harness the optimized mean improves
-**1.02-1.24x at depth 1000**. In the steady-state Google Benchmark ns/op
-tables the win is within noise at depth 100 (~0.98-1.05x) and
-`add_resting` degrades at depth 10,000 (0.75x in one run) — the two
-instruments disagree on direction at the extreme because they stress
-different things (per-op wall time vs. sustained steady state under
-load). The allocator-recycling benefit of the arena shows most reliably
-in the latency *tails* (p99/max), where the optimized book's maxima are
-consistently lower (e.g. add_resting@10000: 45 µs vs 93 µs). Both
-directions are reported rather than cherry-picked.
+Scope this honestly: the optimized mean improves **1.02-1.16x** in the
+latency harness at depth 1000 and ~1.0-1.1x in the micro-benchmark
+ns/op tables; at extreme depths the picture is mixed (e.g. add_resting
+at 10,000 levels: 0.94-1.05x across runs). The reliable, consistent win
+is the latency *tail* — the arena avoids allocator churn on the
+cancel/remove paths. Both directions are reported rather than
+cherry-picked.
 
-## Experiment 3 — Contention
+## Experiment 3 — Cost of O(1) cancellation (order-id index)
+
+**Hypothesis:** an exactly-maintained `OrderId -> SymbolIndex` engine
+index makes cancellation O(1) at a small constant cost on the submit
+path.
+
+**Change:** books report fully-depleted maker ids via
+`AddResult::depleted_makers`; the engine prunes its index exactly (no
+stale entries — see `docs/design-decisions.md` D8).
+
+**Measured (add_cross, depth 100, same session):**
+
+| | throughput | mean |
+|---|---|---|
+| before (O(#symbols) cancel) | 17.0 M ops/s | 42 ns |
+| after (O(1) cancel) | 16.1-16.2 M ops/s | 45 ns |
+
+The index costs ~3-5 ns (~5%) on the crossing path — one
+`unordered_map` erase plus one inline push per fully-consumed maker —
+and buys O(1) cancellation and bounded memory for any workload.
+Cancellation is a first-class order type on real venues, so the trade is
+accepted and recorded rather than hidden.
+
+## Experiment 4 — Contention
 
 **Hypothesis:** a single engine-wide mutex serializes multi-threaded
 submission; throughput must degrade as threads contend.
@@ -140,56 +159,61 @@ through one shared engine (so all cross-thread interference is the lock):
 
 | threads | total ops/s (optimized) | p50 | p99 | p99.9 |
 |---|---|---|---|---|
-| 1 | 16.5 M | 42 ns | 84 ns | 166 ns |
-| 2 | 10.0 M | 42 ns | 3.5 µs | 8.3 µs |
-| 4 | 6.3 M | 42 ns | 9.3 µs | 23.3 µs |
-| 8 | 4.8 M | 42 ns | 32.1 µs | 76.5 µs |
+| 1 | 16.1 M | 42 ns | 84 ns | 125 ns |
+| 2 | 9.5 M | 42 ns | 3.8 µs | 6.7 µs |
+| 4 | 6.2 M | 42 ns | 8.9 µs | 16.5 µs |
+| 8 | 4.1 M | 83 ns | 33.5 µs | 79.5 µs |
 
-Classic lock-contention signature: median latency is flat (work is tiny),
-but total throughput *falls* with more threads and the tails explode as
-threads queue on the mutex. Adding threads makes this engine **slower**:
-the lock, not the matching, is the bottleneck. The same collapse appears in
-the Google Benchmark contention runs (560 → 2,106 ns/op at 8 threads).
+Classic lock-contention signature: median latency is flat (work is
+tiny), but total throughput *falls* with more threads and the tails
+explode as threads queue on the mutex. Adding threads makes this engine
+**slower**: the lock, not the matching, is the bottleneck. The Google
+Benchmark contention runs agree: per-op time doubles at 8 threads
+(52-59 ns at 1-4 threads → ~122 ns at 8).
 
-**Options (documented, not implemented — scope of the simplified engine):**
+**Options:**
 
-- **Per-symbol sharding**: one mutex per book instead of one per engine.
-  Submits to different symbols stop contending; ids/sequences come from
-  atomics. Cancellation needs either an id→symbol index (with maker-
-  depletion callbacks from the book) or a lock-free scan.
-- **SPSC queues + single matcher thread**: producers enqueue orders,
-  one thread owns the books — trades latency for throughput; matches
-  real-world gateways.
+- **Per-symbol sharding**: one mutex per book instead of one per engine
+  — next phase, benchmarked against this baseline before adoption.
+- **SPSC queues + single matcher thread**: producers enqueue, one thread
+  owns the books — trades latency for throughput; a separate
+  experimental architecture.
 - **Lock-free books**: intrusive hazard-pointer structures; an order of
-  magnitude more complexity and not justified for a simplified engine.
+  magnitude more complexity, not justified for a simplified engine.
 
 The conservation property test (`tests/integration/test_scenarios.cpp`)
-guards any future locking changes under TSan.
+and the randomized invariant suite guard any future locking changes
+under TSan.
 
-## Experiment 4 — Data representation (Phases 1-2, carried into 3)
+## Experiment 5 — Data representation (Phases 1-2, carried into 3)
 
 - **Fixed-point prices** (`int64_t`, 4 decimals): exact comparisons, no
-  FP rounding in matching.
+  FP rounding in matching (`design-decisions.md` D1).
 - **Sequence = time priority**: an arrival counter orders equal-priced
-  resting orders; wall-clock timestamps are never compared in the hot path
-  (the legacy simulator's `std::time(nullptr)` had 1-second resolution).
+  resting orders; wall-clock timestamps are never compared in the hot
+  path (the legacy simulator's `std::time(nullptr)` had 1-second
+  resolution).
 - **SmallVector** for result trades (Experiment 1).
-- `AddResult` invariant (`filled + remaining + canceled == qty`) asserted
-  on every submission and checked globally by the multi-threaded property
-  test.
+- `AddResult` conservation (`filled + remaining + canceled == qty`)
+  asserted on every submission and checked globally by the multi-threaded
+  property test and the randomized invariant suite
+  (`tests/integration/test_invariants.cpp`).
 
 ## Sanitizers
 
-All tests pass under ASan + UBSan (`cmake --preset asan`). The sanitizer
-build caught one real bug during development: a use-after-erase in
-`OrderBook::cancel` (locator reference read after `unordered_map::erase`).
-TSan preset is provided for the Linux run of the concurrency test.
+All tests pass under ASan + UBSan (`cmake --preset asan`) and TSan
+(`cmake --preset tsan`, verified on this macOS arm64 machine). Sanitizers
+caught one real bug during development (use-after-erase in
+`OrderBook::cancel`) and validated the SmallVector move-assignment leak
+fix via LeakSanitizer.
 
 ## Next steps
 
-1. Run `scripts/bench_linux.sh` on an idle Linux box for clean
-   `perf stat`/`perf record` numbers; replace the indicative macOS figures.
-2. Profile-guided tuning of `FastOrderBook` level-map operations
-   (e.g. hot-level caching for the top of book).
-3. Implement per-symbol sharding if the contention profile matters for the
-   target workload.
+1. Run `scripts/bench_linux.sh` on an idle Linux x86-64 box for clean
+   `perf stat`/`perf record` numbers; keep the macOS numbers as a
+   separate platform baseline.
+2. Per-symbol mutex sharding, benchmarked against the global-mutex
+   baseline (1/2/4/8/16 threads).
+3. Market data snapshot + bounded replay + reconnect recovery.
+4. Order modification, self-trade prevention, basic risk controls
+   (documented as current limitations).
