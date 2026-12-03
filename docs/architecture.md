@@ -159,29 +159,45 @@ Message types: `OrderAdded` (resting remainder), `OrderCanceled`, `Trade`
 
 - Engine events are published from the engine thread via
   `PublisherBridge::on_submit/on_cancel`; each publish appends one encoded
-  envelope to every connected client's queue.
+  envelope to every connected client's queue **and to a bounded replay
+  ring** (16 MB default, evicted by bytes).
 - A dedicated thread runs `MarketDataPublisher::run()`: `poll()`-based
-  accept + non-blocking sends.
+  accept + non-blocking sends + servicing of client recovery requests
+  (`SnapshotRequest`, `ReplayRequest`).
+- **Snapshots** are built through a provider callback (the application
+  resolves the symbol index and calls `engine.snapshot(...)`); capture is
+  serialized against publication by `publication_mutex_`, and the reply
+  carries the stream sequence the snapshot is consistent at — events
+  after that sequence apply on top, earlier ones are skipped.
+- **Replay** re-sends ring-buffered envelopes from the requested
+  sequence and ends with a `ReplayEnd` marker; if the requested sequence
+  predates the ring, the publisher answers `ReplayUnavailable(oldest_seq)`
+  and the client falls back to snapshots.
 - **Slow-consumer policy**: a client whose queue exceeds
   `max_buffered_bytes()` (1 MiB default) is disconnected rather than
   stalling the feed for everyone.
-- Scope: streaming only — no snapshot/replay, no auth. A client that
-  connects late simply misses earlier messages (the demo waits for the
-  first subscriber).
 
 ### Feed handler
 
 `FeedHandler` connects, frames the stream, decodes messages, and
 reconstructs per-symbol top-of-book state:
 
-- `OrderAdded` inserts a resting order; `Trade` decrements the **maker**
-  (publication order is trades first, taker's `OrderAdded` after — the
-  taker never needs a decrement); `OrderCanceled` removes the remainder.
+- `OrderAdded` inserts a resting order (idempotent: duplicates do not
+  double-count); `Trade` decrements the **maker** (publication order is
+  trades first, taker's `OrderAdded` after — the taker never needs a
+  decrement); `OrderCanceled` removes the remainder.
 - Per-symbol aggregated level maps give best bid/ask with quantity.
 - Sequence continuity is validated; gaps are counted and reported.
-- Verified end-to-end by `tests/integration/test_market_data.cpp`, which
-  drives a real engine over a real socket and compares the reconstructed
-  books with the engine's books.
+- **Recovery**: `connect()` resets reconstruction state;
+  `send_replay_request(from_seq)` recovers missed events (control
+  messages carry seq 0 and do not advance the stream); when history has
+  expired, `send_snapshot_request(symbol)` replaces the symbol's state
+  with a consistent snapshot. An applied-sequence watermark makes
+  application duplicate-safe. The demo tool reconnects with bounded
+  exponential backoff (100 ms → 3.2 s, 10 attempts) and replays from 1.
+- Verified end-to-end by `tests/integration/test_market_data_recovery.cpp`
+  (snapshot catch-up, replay, replay-unavailable fallback, duplicate
+  idempotency) and the original `test_market_data.cpp` e2e.
 
 ### Demo
 

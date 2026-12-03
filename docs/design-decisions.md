@@ -188,6 +188,43 @@ mutex); 2^32 orders per symbol before id wrap; 65536 symbols max.
 (complexity unjustified); SPSC queues + single-owner matching (a
 separate experimental architecture, not the mainline).
 
+## D14. Market data recovery: snapshot + bounded replay + watermark
+
+**Decision:** the publisher keeps a byte-bounded replay ring (16 MB
+default) of every published envelope; clients recover with
+`ReplayRequest(from_seq)` and fall back to per-symbol
+`SnapshotRequest` when the ring has expired
+(`ReplayUnavailable(oldest_seq)`); feed handlers apply with a
+sequence watermark so replay/live overlaps are duplicate-safe.
+
+**Snapshot consistency:** capture is serialized against publication by
+`publication_mutex_`; the reply carries the stream sequence it is
+consistent at. Events published before that sequence are included in the
+snapshot and skipped by the watermark; events after apply on top —
+including an event whose *publish* raced the capture, because
+publication is blocked until capture completes.
+
+**Snapshots carry per-order entries, not aggregated levels.** Aggregated
+levels would strand the handler: subsequent Trade/OrderCanceled
+messages reference individual order ids, so a level-only snapshot makes
+the book silently diverge. Order entries (id/side/price/qty, capped at
+2000 per symbol) let the handler rebuild full order-level state.
+
+**Control messages carry seq 0** (ReplayEnd/ReplayUnavailable/requests):
+they are not stream events, so they neither advance the handler's gap
+tracking nor consume publisher sequence numbers.
+
+**`connect()` resets handler state; recovery replays from 1.** The
+audit (M2) established that reconnecting with a stale book corrupts
+state silently. The resolution: reset on connect, recover explicitly —
+replay from the ring start (or snapshots when it has expired). The
+watermark still matters for single-connection overlap protection and for
+snapshot sequencing.
+
+**Rejected:** aggregated-level snapshots (state divergence, see above);
+unbounded replay (memory); replay that starts mid-history after a reset
+(rebuilds an incomplete book).
+
 ## D12. Sanitizer-first development
 
 **Decision:** every change runs ASan+UBSan and TSan before merging;

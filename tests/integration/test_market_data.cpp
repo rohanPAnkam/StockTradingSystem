@@ -122,6 +122,12 @@ TEST(MarketDataTest, FeedHandlerReconstructsBooksEndToEnd) {
             case md::MessageType::Trade: ++trades; break;
             case md::MessageType::OrderAdded: ++adds; break;
             case md::MessageType::OrderCanceled: ++cancels; break;
+            case md::MessageType::SnapshotRequest:
+            case md::MessageType::ReplayRequest:
+            case md::MessageType::SnapshotReply:
+            case md::MessageType::ReplayEnd:
+            case md::MessageType::ReplayUnavailable:
+                break;
         }
     }
     // The stream went quiet: poll_message must report Timeout (not

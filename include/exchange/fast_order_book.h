@@ -45,6 +45,8 @@ public:
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;
+    void snapshot_orders(std::size_t max_orders,
+                         std::vector<OrderInfo>& out) const;
     Quantity resting_qty(Side side) const;
     std::size_t resting_order_count() const;
     std::size_t level_count(Side side) const;

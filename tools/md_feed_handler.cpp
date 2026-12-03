@@ -7,9 +7,11 @@
 // Usage:
 //   md_feed_handler HOST PORT
 #include <cinttypes>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 #include "exchange/md/feed_handler.h"
 #include "exchange/md/messages.h"
@@ -23,6 +25,11 @@ const char* type_name(md::MessageType type) {
         case md::MessageType::OrderAdded: return "OrderAdded";
         case md::MessageType::OrderCanceled: return "OrderCanceled";
         case md::MessageType::Trade: return "Trade";
+        case md::MessageType::SnapshotRequest: return "SnapshotRequest";
+        case md::MessageType::ReplayRequest: return "ReplayRequest";
+        case md::MessageType::SnapshotReply: return "SnapshotReply";
+        case md::MessageType::ReplayEnd: return "ReplayEnd";
+        case md::MessageType::ReplayUnavailable: return "ReplayUnavailable";
     }
     return "?";
 }
@@ -55,12 +62,30 @@ int main(int argc, char** argv) {
     const std::uint16_t port =
         static_cast<std::uint16_t>(std::strtoul(argv[2], nullptr, 10));
 
+    // Reconnect with bounded exponential backoff, then recover via replay
+    // (the feed has no snapshot/replay for late subscribers, but replay
+    // from 1 rebuilds everything still in the publisher's ring).
     md::FeedHandler handler;
-    if (!handler.connect(host, port)) {
-        std::fprintf(stderr, "cannot connect to %s:%u\n", host.c_str(), port);
-        return 1;
+    for (int attempt = 0;; ++attempt) {
+        if (handler.connect(host, port)) {
+            std::printf("connected to %s:%u\n", host.c_str(), port);
+            handler.set_timeout_ms(500);
+            // Recovery: replay from the beginning of the ring. If history
+            // expired, the publisher will say so and the book may be
+            // incomplete (a snapshot request needs a symbol list).
+            handler.send_replay_request(1);
+            break;
+        }
+        if (attempt >= 10) {
+            std::fprintf(stderr, "giving up after 10 attempts\n");
+            return 1;
+        }
+        const int backoff_ms = 100 << std::min(attempt, 5); // 100..3200 ms
+        std::fprintf(stderr, "connect failed; retrying in %d ms...\n",
+                     backoff_ms);
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(backoff_ms));
     }
-    std::printf("connected to %s:%u\n", host.c_str(), port);
 
     md::Message message;
     while (handler.poll_message(message) ==
@@ -93,6 +118,25 @@ int main(int argc, char** argv) {
                             to_string(static_cast<Side>(m.taker_side)).data());
                 break;
             }
+            case md::MessageType::SnapshotReply: {
+                const auto& m = message.snapshot_reply;
+                std::printf(" symbol=%u seq=%" PRIu64 " orders=%zu\n",
+                            m.symbol, m.seq, m.orders.size());
+                break;
+            }
+            case md::MessageType::ReplayEnd: {
+                std::printf(" end_seq=%" PRIu64 "\n", message.replay_end.end_seq);
+                break;
+            }
+            case md::MessageType::ReplayUnavailable: {
+                std::printf(" oldest_seq=%" PRIu64 " (history expired; "
+                            "request snapshots)\n",
+                            message.replay_unavailable.oldest_seq);
+                break;
+            }
+            case md::MessageType::SnapshotRequest:
+            case md::MessageType::ReplayRequest:
+                break;
         }
         if (message.type == md::MessageType::OrderAdded ||
             message.type == md::MessageType::OrderCanceled ||

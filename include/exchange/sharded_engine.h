@@ -204,6 +204,23 @@ public:
         return total;
     }
 
+    // A consistent snapshot of one symbol's book (thread-safe; used by
+    // market data snapshots).
+    BookSnapshot snapshot(std::string_view symbol) const {
+        SymbolShard* shard_ptr =
+            const_cast<ShardedMatchingEngine*>(this)->find_shard(
+                std::string(symbol));
+        if (shard_ptr == nullptr) {
+            throw std::out_of_range("unknown symbol: " + std::string(symbol));
+        }
+        std::lock_guard<std::mutex> lock(shard_ptr->mutex);
+        BookSnapshot out;
+        out.symbol = shard_ptr->index;
+        out.order_count = shard_ptr->book->resting_order_count();
+        shard_ptr->book->snapshot_orders(kSnapshotMaxOrders, out.orders);
+        return out;
+    }
+
 private:
     static constexpr std::size_t kSymbolBuckets = 64;
 

@@ -138,6 +138,18 @@ public:
     // Diagnostic; equals the sum of resting_order_count() across books.
     std::size_t order_index_size() const { return id_to_symbol_.size(); }
 
+    // A consistent snapshot of one symbol's book (thread-safe; used by
+    // market data snapshots).
+    BookSnapshot snapshot(std::string_view symbol) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        BookSnapshot out;
+        out.symbol = symbol_map_.at(std::string(symbol));
+        const Book& book = *books_[out.symbol];
+        out.order_count = book.resting_order_count();
+        book.snapshot_orders(kSnapshotMaxOrders, out.orders);
+        return out;
+    }
+
 private:
     SymbolIndex symbol_index_of(const std::string& symbol) {
         const auto it = symbol_map_.find(symbol);
@@ -152,7 +164,8 @@ private:
         return index;
     }
 
-    std::mutex mutex_;
+    // mutable: locked by the const snapshot() accessor.
+    mutable std::mutex mutex_;
     std::vector<std::unique_ptr<Book>> books_;
     std::unordered_map<std::string, SymbolIndex> symbol_map_;
     std::unordered_map<OrderId, SymbolIndex> id_to_symbol_;

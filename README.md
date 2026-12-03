@@ -91,7 +91,9 @@ legacy/                earlier simulator code, kept for reference
   see [docs/performance-analysis.md](docs/performance-analysis.md).
 - Market data: binary length-delimited TCP protocol, bounded per-client
   queues with a slow-consumer policy, feed-side book reconstruction with
-  sequence-gap detection.
+  sequence-gap detection, and **recovery**: per-symbol snapshots + bounded
+  replay with a watermark-based duplicate-safe feed handler and
+  reconnect-with-backoff demo client.
 - Two engines with identical semantics: a global-lock reference engine and
   a **per-symbol sharded engine** (id-embedded cancel routing, bucketed
   symbol table, zero shared cache lines in the submit path) that scales to

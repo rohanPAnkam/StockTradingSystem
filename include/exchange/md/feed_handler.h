@@ -49,8 +49,20 @@ public:
     };
 
     // Wait for and decode the next message. Updates the reconstructed book
-    // on Message.
+    // on Message (skipped when seq <= applied_watermark: duplicate-safe).
     PollResult poll_message(Message& out);
+
+    // ---- recovery (snapshot + replay, Phase 4) --------------------------
+    // Send a request to the publisher. Blocking small sends; returns false
+    // on write failure.
+    bool send_snapshot_request(SymbolIndex symbol);
+    bool send_replay_request(std::uint64_t from_seq);
+
+    // The highest stream sequence applied to the reconstructed book.
+    std::uint64_t applied_watermark() const { return applied_watermark_; }
+    void set_applied_watermark(std::uint64_t watermark) {
+        applied_watermark_ = watermark;
+    }
 
     // Reconstructed state.
     struct BookView {
@@ -79,6 +91,7 @@ private:
     std::vector<std::uint8_t> buffer_;
     bool saw_first_message_{false};
     std::uint64_t next_seq_{1};
+    std::uint64_t applied_watermark_{0};
     std::uint64_t messages_received_{0};
     std::uint64_t seq_gaps_{0};
 

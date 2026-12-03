@@ -70,6 +70,7 @@ if(EXCHANGE_BUILD_TESTS)
         tests/integration/test_invariants.cpp
         tests/integration/test_engine_concurrency.cpp
         tests/integration/test_market_data.cpp
+        tests/integration/test_market_data_recovery.cpp
         tests/integration/test_feed_handler.cpp)
     target_link_libraries(integration_tests PRIVATE exchange GTest::gtest_main)
     exchange_enable_warnings(integration_tests)

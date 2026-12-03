@@ -43,14 +43,19 @@ code.
 
 ## Market data
 
-- **No snapshot.** A client that connects late sees only messages
-  published after it connects; the feed handler cannot detect that its
-  reconstructed book is incomplete.
-- **No replay.** Sequence gaps are counted and reported, but missed
-  messages are not recovered; the reconstructed book after a gap is
-  stale.
-- **Reconnect resets state** (correct, but lossy): the handler restarts
-  book reconstruction from the reconnect point.
+- **Replay is bounded.** The publisher's replay ring holds the last
+  ~16 MB of envelopes; a request older than the ring gets
+  `ReplayUnavailable` and must fall back to snapshots.
+- **Snapshots are capped** at 2000 orders per symbol
+  (`kSnapshotMaxOrders`); a larger book is truncated in the snapshot.
+- **Snapshots are per-symbol** (requested explicitly); there is no
+  multi-symbol atomic snapshot.
+- **Reconnect resets handler state** by design (see
+  `design-decisions.md` D14): recovery replays from 1 or snapshots; a
+  caller that skips recovery gets an incomplete book without a hard
+  error (replayed/unknown maker ids are skipped silently).
+- **Sequence gaps are reported, not repaired** automatically: the
+  handler counts them; the caller decides whether to recover.
 - **No authentication/encryption**; plain TCP, loopback/demo use.
 - **No per-client message filtering**; every client receives every
   message.
@@ -58,9 +63,6 @@ code.
   back-pressure to the engine.
 - **Unbounded client count** (memory is bounded per client, but the
   number of clients is not capped).
-- **Dropped messages are indistinguishable from never-published ones**
-  when a client connects late — a snapshot/replay phase is planned to
-  close this gap.
 
 ## Benchmarking
 

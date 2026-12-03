@@ -4,8 +4,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 
 #include "exchange/md/messages.h"
@@ -17,16 +20,32 @@ namespace exchange::md {
 // Engine events are published from the engine's thread(s) via the
 // publish_* methods, which append serialized messages to every connected
 // client's outbound queue. A dedicated thread runs `run()`, which accepts
-// connections and drains the queues (poll + non-blocking sends).
+// connections, drains the queues (poll + non-blocking sends), and services
+// client recovery requests.
+//
+// Recovery (Phase 4 of the enhancement program):
+//  - a bounded replay ring keeps the last ~16 MB of published envelopes;
+//  - clients may send SnapshotRequest / ReplayRequest messages;
+//  - snapshots are built through a provider callback (the application
+//    resolves the symbol index and reads the engine book); capture is
+//    serialized with publication via publication_mutex_, and the reply
+//    carries the stream sequence the snapshot is consistent at;
+//  - replay from a sequence older than the ring responds
+//    ReplayUnavailable(oldest_seq), signalling the client to fall back to
+//    snapshots.
 //
 // Slow-consumer policy: a client whose queue exceeds
-// `max_buffered_bytes()` is disconnected rather than stalling the feed for
-// everyone else (bounded buffers; no blocking writes).
+// `max_buffered_bytes()` is disconnected rather than stalling the feed
+// for everyone else (bounded buffers; no blocking writes).
 //
-// Scope: streaming feed only — no snapshot/replay, no authentication,
-// single process per feed. POSIX sockets; Linux and macOS.
+// Scope: streaming + recovery — no authentication, no per-symbol
+// subscription filtering. POSIX sockets; Linux and macOS.
 class MarketDataPublisher {
 public:
+    // Builds a consistent book snapshot for a symbol index (typically
+    // engine.snapshot(...) resolved by the application).
+    using SnapshotProvider = std::function<BookSnapshot(SymbolIndex)>;
+
     MarketDataPublisher() = default;
     ~MarketDataPublisher();
     MarketDataPublisher(const MarketDataPublisher&) = delete;
@@ -38,12 +57,17 @@ public:
     std::uint16_t port() const;
     bool listening() const { return listener_fd_ >= 0; }
 
-    // Fan an event out to every connected client. Thread-safe.
+    // Fan an event out to every connected client. Thread-safe. Also
+    // recorded in the replay ring.
     void publish_order_added(const OrderAdded& payload);
     void publish_order_canceled(const OrderCanceled& payload);
     void publish_trade(const Trade& payload);
 
-    // Serve loop (blocking): accept + drain. Returns after stop().
+    void set_snapshot_provider(SnapshotProvider provider);
+    void set_replay_max_bytes(std::size_t bytes);
+
+    // Serve loop (blocking): accept + drain + service recovery requests.
+    // Returns after stop().
     void run();
     void stop();
 
@@ -62,17 +86,31 @@ private:
     struct Client {
         int fd{-1};
         std::vector<std::uint8_t> queue;
+        std::vector<std::uint8_t> rx; // inbound (recovery request) bytes
         std::size_t sent{0};
         bool drop{false};
         std::mutex mutex;
     };
 
     void publish_envelope(std::vector<std::uint8_t> envelope);
+    void handle_request(Client& client, const Message& request);
+    void enqueue_snapshot(Client& client, SymbolIndex symbol);
+    void enqueue_replay(Client& client, std::uint64_t from_seq);
+    void enqueue_to_client(Client& client,
+                           std::vector<std::uint8_t> envelope);
 
     int listener_fd_{-1};
     std::atomic<bool> stop_requested_{false};
     std::atomic<std::uint64_t> seq_{0};
     std::atomic<std::size_t> max_buffered_bytes_{1u << 20};
+
+    // Serializes snapshot capture against publication (see class comment).
+    std::shared_mutex publication_mutex_;
+    SnapshotProvider snapshot_provider_;
+    std::deque<std::vector<std::uint8_t>> replay_ring_;
+    std::deque<std::uint64_t> replay_seqs_;
+    std::size_t replay_bytes_{0};
+    std::size_t replay_max_bytes_{16u << 20};
 
     std::mutex clients_mutex_;
     std::vector<std::unique_ptr<Client>> clients_;

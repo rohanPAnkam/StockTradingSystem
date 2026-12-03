@@ -182,6 +182,25 @@ std::optional<Price> OrderBook::best_ask() const {
     return asks_.begin()->first;
 }
 
+void OrderBook::snapshot_orders(std::size_t max_orders,
+                                std::vector<OrderInfo>& out) const {
+    out.clear();
+    for (const auto& [level_price, level] : bids_) {
+        for (const auto& node : level) {
+            if (out.size() >= max_orders) return;
+            out.push_back(OrderInfo{node.id, Side::Buy, level_price,
+                                    node.remaining});
+        }
+    }
+    for (const auto& [level_price, level] : asks_) {
+        for (const auto& node : level) {
+            if (out.size() >= max_orders) return;
+            out.push_back(OrderInfo{node.id, Side::Sell, level_price,
+                                    node.remaining});
+        }
+    }
+}
+
 Quantity OrderBook::resting_qty(Side side) const {
     return resting_qty_[side_index(side)];
 }

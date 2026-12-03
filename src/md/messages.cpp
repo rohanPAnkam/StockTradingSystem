@@ -95,6 +95,55 @@ std::vector<std::uint8_t> encode_trade(std::uint64_t seq,
     return make_envelope(MessageType::Trade, seq, body.data(), body.size());
 }
 
+std::vector<std::uint8_t> encode_snapshot_request(
+    std::uint64_t seq, const SnapshotRequest& payload) {
+    std::vector<std::uint8_t> body;
+    append_u32(body, payload.symbol);
+    return make_envelope(MessageType::SnapshotRequest, seq, body.data(),
+                         body.size());
+}
+
+std::vector<std::uint8_t> encode_replay_request(
+    std::uint64_t seq, const ReplayRequest& payload) {
+    std::vector<std::uint8_t> body;
+    append_u64(body, payload.from_seq);
+    return make_envelope(MessageType::ReplayRequest, seq, body.data(),
+                         body.size());
+}
+
+std::vector<std::uint8_t> encode_snapshot_reply(
+    std::uint64_t seq, const SnapshotReply& payload) {
+    std::vector<std::uint8_t> body;
+    body.reserve(16 + 25 * payload.orders.size());
+    append_u32(body, payload.symbol);
+    append_u64(body, payload.seq);
+    append_u32(body, static_cast<std::uint32_t>(payload.orders.size()));
+    for (const OrderInfo& order : payload.orders) {
+        append_u64(body, order.order_id);
+        body.push_back(static_cast<std::uint8_t>(order.side));
+        append_u64(body, static_cast<std::uint64_t>(order.price));
+        append_u64(body, order.remaining);
+    }
+    return make_envelope(MessageType::SnapshotReply, seq, body.data(),
+                         body.size());
+}
+
+std::vector<std::uint8_t> encode_replay_end(std::uint64_t seq,
+                                            const ReplayEnd& payload) {
+    std::vector<std::uint8_t> body;
+    append_u64(body, payload.end_seq);
+    return make_envelope(MessageType::ReplayEnd, seq, body.data(),
+                         body.size());
+}
+
+std::vector<std::uint8_t> encode_replay_unavailable(
+    std::uint64_t seq, const ReplayUnavailable& payload) {
+    std::vector<std::uint8_t> body;
+    append_u64(body, payload.oldest_seq);
+    return make_envelope(MessageType::ReplayUnavailable, seq, body.data(),
+                         body.size());
+}
+
 bool decode(const std::uint8_t* data, std::size_t size, Message& out) {
     if (data == nullptr || size < kHeaderSize) {
         return false;
@@ -152,6 +201,52 @@ bool decode(const std::uint8_t* data, std::size_t size, Message& out) {
             out.trade.taker_side = side;
             out.trade.price = static_cast<Price>(read_u64(body + 21));
             out.trade.qty = read_u64(body + 29);
+            return true;
+        }
+        case MessageType::SnapshotRequest: {
+            if (length != 4) return false;
+            out.snapshot_request.symbol = read_u32(body);
+            return true;
+        }
+        case MessageType::ReplayRequest: {
+            if (length != 8) return false;
+            out.replay_request.from_seq = read_u64(body);
+            return true;
+        }
+        case MessageType::ReplayEnd: {
+            if (length != 8) return false;
+            out.replay_end.end_seq = read_u64(body);
+            return true;
+        }
+        case MessageType::ReplayUnavailable: {
+            if (length != 8) return false;
+            out.replay_unavailable.oldest_seq = read_u64(body);
+            return true;
+        }
+        case MessageType::SnapshotReply: {
+            // Fixed prefix (4+8+4) + 25 bytes per order entry.
+            if (length < 16 || (length - 16) % 25 != 0) return false;
+            const std::uint32_t count = read_u32(body + 12);
+            if (count > kSnapshotMaxOrders ||
+                static_cast<std::size_t>(count) != (length - 16) / 25) {
+                return false;
+            }
+            out.snapshot_reply.symbol = read_u32(body);
+            out.snapshot_reply.seq = read_u64(body + 4);
+            out.snapshot_reply.orders.clear();
+            out.snapshot_reply.orders.reserve(count);
+            const std::uint8_t* entry = body + 16;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::uint8_t side = entry[8];
+                if (side > 1) return false;
+                out.snapshot_reply.orders.push_back(OrderInfo{
+                    read_u64(entry),
+                    static_cast<Side>(side),
+                    static_cast<Price>(read_u64(entry + 9)),
+                    read_u64(entry + 17),
+                });
+                entry += 25;
+            }
             return true;
         }
     }

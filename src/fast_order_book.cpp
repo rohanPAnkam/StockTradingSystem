@@ -222,6 +222,23 @@ std::optional<Price> FastOrderBook::best_ask() const {
     return asks_.begin()->first;
 }
 
+void FastOrderBook::snapshot_orders(std::size_t max_orders,
+                                    std::vector<OrderInfo>& out) const {
+    out.clear();
+    const auto emit = [&](Side side, const LevelMap& book) {
+        for (const auto& [level_price, level] : book) {
+            for (std::uint32_t i = level.head; i != kNone;
+                 i = pool_[i].next) {
+                if (out.size() >= max_orders) return;
+                out.push_back(OrderInfo{pool_[i].id, side, level_price,
+                                        pool_[i].remaining});
+            }
+        }
+    };
+    emit(Side::Buy, bids_);
+    emit(Side::Sell, asks_);
+}
+
 Quantity FastOrderBook::resting_qty(Side side) const {
     return resting_qty_[side_index(side)];
 }

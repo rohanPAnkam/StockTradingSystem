@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <string_view>
+#include <vector>
 
 namespace exchange {
 
@@ -32,6 +33,33 @@ enum class Side : std::uint8_t { Buy = 0, Sell = 1 };
 enum class OrderType : std::uint8_t { Limit = 0, Market = 1 };
 
 enum class TimeInForce : std::uint8_t { GTC = 0, IOC = 1, FOK = 2 };
+
+// One aggregated price level, as reported to market data snapshots.
+struct LevelInfo {
+    Price price{0};
+    Quantity qty{0};
+};
+
+// One resting order as reported to market data snapshots.
+struct OrderInfo {
+    OrderId order_id{0};
+    Side side{Side::Buy};
+    Price price{0};
+    Quantity remaining{0};
+};
+
+// A consistent view of one symbol's book (used by market data snapshots).
+// Orders are listed individually so a feed handler can rebuild full
+// order-level state; aggregation is derived client-side.
+struct BookSnapshot {
+    SymbolIndex symbol{0};
+    std::size_t order_count{0};
+    std::vector<OrderInfo> orders;
+};
+
+// Cap on orders per symbol in a market data snapshot (bounds the wire
+// payload; documented in docs/known-limitations.md).
+inline constexpr std::size_t kSnapshotMaxOrders = 2000;
 
 inline constexpr Side opposite(Side side) {
     return side == Side::Buy ? Side::Sell : Side::Buy;

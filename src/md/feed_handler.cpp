@@ -37,6 +37,7 @@ bool FeedHandler::connect(const std::string& host, std::uint16_t port) {
     // book (M2 in docs/audit-report.md).
     saw_first_message_ = false;
     next_seq_ = 1;
+    applied_watermark_ = 0;
     messages_received_ = 0;
     seq_gaps_ = 0;
     resting_.clear();
@@ -84,17 +85,36 @@ FeedHandler::PollResult FeedHandler::poll_message(Message& out) {
                               buffer_.begin() +
                                   static_cast<std::ptrdiff_t>(kHeaderSize +
                                                               length));
-                if (!saw_first_message_) {
-                    saw_first_message_ = true;
-                    next_seq_ = out.seq + 1;
-                } else if (out.seq != next_seq_) {
-                    ++seq_gaps_;
-                    next_seq_ = out.seq + 1;
-                } else {
-                    ++next_seq_;
+                if (out.seq != 0) {
+                    // Control messages (ReplayEnd/ReplayUnavailable and
+                    // requests) carry seq 0 and do not advance the stream.
+                    if (!saw_first_message_) {
+                        saw_first_message_ = true;
+                        next_seq_ = out.seq + 1;
+                    } else if (out.seq != next_seq_) {
+                        ++seq_gaps_;
+                        next_seq_ = out.seq + 1;
+                    } else {
+                        ++next_seq_;
+                    }
                 }
                 ++messages_received_;
-                apply(out);
+                // Duplicate-safe application: skip anything at or below the
+                // watermark (replayed/snapshotted effects already applied).
+                // Snapshots always apply — they are explicit state
+                // replacement — and raise the watermark to their seq.
+                if (out.type == MessageType::ReplayEnd) {
+                    applied_watermark_ = std::max(
+                        applied_watermark_, out.replay_end.end_seq);
+                } else if (out.type == MessageType::SnapshotReply ||
+                           (out.seq != 0 && out.seq > applied_watermark_)) {
+                    apply(out);
+                    applied_watermark_ =
+                        out.type == MessageType::SnapshotReply
+                            ? std::max(applied_watermark_,
+                                       out.snapshot_reply.seq)
+                            : out.seq;
+                }
                 return PollResult::Message;
             }
         }
@@ -119,13 +139,33 @@ FeedHandler::PollResult FeedHandler::poll_message(Message& out) {
     }
 }
 
+bool FeedHandler::send_snapshot_request(SymbolIndex symbol) {
+    if (fd_ < 0) return false;
+    const auto envelope =
+        encode_snapshot_request(0, SnapshotRequest{symbol});
+    return ::send(fd_, envelope.data(), envelope.size(), 0) ==
+           static_cast<ssize_t>(envelope.size());
+}
+
+bool FeedHandler::send_replay_request(std::uint64_t from_seq) {
+    if (fd_ < 0) return false;
+    const auto envelope = encode_replay_request(0, ReplayRequest{from_seq});
+    return ::send(fd_, envelope.data(), envelope.size(), 0) ==
+           static_cast<ssize_t>(envelope.size());
+}
+
 void FeedHandler::apply(const Message& message) {
     switch (message.type) {
         case MessageType::OrderAdded: {
             const OrderAdded& added = message.order_added;
+            // Idempotent: a duplicate (replayed) add must not double-count.
+            auto& by_id = resting_[added.symbol];
+            if (by_id.find(added.order_id) != by_id.end()) {
+                break;
+            }
             const Side side = static_cast<Side>(added.side);
             Resting resting{added.price, side, added.qty};
-            resting_[added.symbol][added.order_id] = resting;
+            by_id[added.order_id] = resting;
             ++resting_count_[added.symbol];
             auto& side_book = side == Side::Buy ? bids_[added.symbol]
                                                 : asks_[added.symbol];
@@ -186,6 +226,30 @@ void FeedHandler::apply(const Message& message) {
             }
             break;
         }
+        case MessageType::SnapshotReply: {
+            // Explicit state replacement: rebuild the symbol's book from
+            // the snapshot's order list.
+            const SnapshotReply& reply = message.snapshot_reply;
+            resting_[reply.symbol].clear();
+            bids_[reply.symbol].clear();
+            asks_[reply.symbol].clear();
+            resting_count_[reply.symbol] = 0;
+            for (const OrderInfo& order : reply.orders) {
+                const Side side = order.side;
+                resting_[reply.symbol][order.order_id] =
+                    Resting{order.price, side, order.remaining};
+                ++resting_count_[reply.symbol];
+                auto& side_book = side == Side::Buy ? bids_[reply.symbol]
+                                                    : asks_[reply.symbol];
+                side_book[order.price] += order.remaining;
+            }
+            break;
+        }
+        case MessageType::SnapshotRequest:
+        case MessageType::ReplayRequest:
+        case MessageType::ReplayEnd:
+        case MessageType::ReplayUnavailable:
+            break; // no book effect
     }
 }
 
