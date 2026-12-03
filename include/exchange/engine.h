@@ -106,6 +106,13 @@ public:
         return symbol_map_.at(std::string(symbol));
     }
 
+    // Get-or-create the index for a symbol (thread-safe). Useful for
+    // callers that need the index before/independently of submitting.
+    SymbolIndex ensure_symbol(const std::string& symbol) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return symbol_index_of(symbol);
+    }
+
     OrderId last_order_id() const { return next_order_id_; }
     Sequence last_sequence() const { return next_sequence_; }
 

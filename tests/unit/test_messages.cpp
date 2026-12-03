@@ -1,0 +1,101 @@
+#include <gtest/gtest.h>
+
+#include <cstring>
+
+#include "exchange/md/messages.h"
+
+namespace exchange::md {
+namespace {
+
+TEST(MessagesTest, OrderAddedRoundtrip) {
+    const OrderAdded payload{/*order_id*/ 42, /*symbol*/ 3, /*side*/ 0,
+                             Price4::from_double(123.4567), /*qty*/ 999};
+    const auto envelope = encode_order_added(7, payload);
+
+    Message message;
+    ASSERT_TRUE(decode(envelope.data(), envelope.size(), message));
+    EXPECT_EQ(message.type, MessageType::OrderAdded);
+    EXPECT_EQ(message.seq, 7u);
+    EXPECT_EQ(message.order_added.order_id, 42u);
+    EXPECT_EQ(message.order_added.symbol, 3u);
+    EXPECT_EQ(message.order_added.side, 0);
+    EXPECT_EQ(message.order_added.price, Price4::from_double(123.4567));
+    EXPECT_EQ(message.order_added.qty, 999u);
+}
+
+TEST(MessagesTest, OrderCanceledRoundtrip) {
+    const OrderCanceled payload{/*order_id*/ 7, /*symbol*/ 2, /*removed*/ 55};
+    const auto envelope = encode_order_canceled(9, payload);
+
+    Message message;
+    ASSERT_TRUE(decode(envelope.data(), envelope.size(), message));
+    EXPECT_EQ(message.type, MessageType::OrderCanceled);
+    EXPECT_EQ(message.seq, 9u);
+    EXPECT_EQ(message.order_canceled.order_id, 7u);
+    EXPECT_EQ(message.order_canceled.symbol, 2u);
+    EXPECT_EQ(message.order_canceled.removed, 55u);
+}
+
+TEST(MessagesTest, TradeRoundtrip) {
+    const Trade payload{/*maker*/ 1, /*taker*/ 2, /*symbol*/ 4, /*side*/ 1,
+                        Price4::from_double(101.25), /*qty*/ 500};
+    const auto envelope = encode_trade(11, payload);
+
+    Message message;
+    ASSERT_TRUE(decode(envelope.data(), envelope.size(), message));
+    EXPECT_EQ(message.type, MessageType::Trade);
+    EXPECT_EQ(message.seq, 11u);
+    EXPECT_EQ(message.trade.maker_id, 1u);
+    EXPECT_EQ(message.trade.taker_id, 2u);
+    EXPECT_EQ(message.trade.symbol, 4u);
+    EXPECT_EQ(message.trade.taker_side, 1);
+    EXPECT_EQ(message.trade.price, Price4::from_double(101.25));
+    EXPECT_EQ(message.trade.qty, 500u);
+}
+
+TEST(MessagesTest, RejectsMalformedEnvelopes) {
+    Message message;
+
+    // Too short for a header.
+    std::uint8_t tiny[4]{};
+    EXPECT_FALSE(decode(tiny, sizeof(tiny), message));
+
+    // Valid envelope with corrupted magic.
+    const auto good = encode_trade(1, Trade{1, 2, 0, 0, 100, 10});
+    auto bad_magic = good;
+    bad_magic[0] ^= 0xFF;
+    EXPECT_FALSE(decode(bad_magic.data(), bad_magic.size(), message));
+
+    // Corrupted version.
+    auto bad_version = good;
+    bad_version[5] = 9;
+    EXPECT_FALSE(decode(bad_version.data(), bad_version.size(), message));
+
+    // Truncated payload.
+    EXPECT_FALSE(decode(good.data(), kHeaderSize + 10, message));
+
+    // Unknown message type.
+    auto bad_type = good;
+    std::uint16_t unknown = 99;
+    std::memcpy(bad_type.data() + 6, &unknown, sizeof(unknown));
+    EXPECT_FALSE(decode(bad_type.data(), bad_type.size(), message));
+
+    // Payload length beyond the maximum.
+    auto bad_length = good;
+    const std::uint32_t huge = kMaxPayloadSize + 1;
+    std::memcpy(bad_length.data() + 8, &huge, sizeof(huge));
+    EXPECT_FALSE(decode(bad_length.data(), bad_length.size(), message));
+}
+
+TEST(MessagesTest, EnvelopeSizesAreWithinLimits) {
+    const auto added = encode_order_added(1, OrderAdded{});
+    const auto canceled = encode_order_canceled(1, OrderCanceled{});
+    const auto trade = encode_trade(1, Trade{});
+    EXPECT_LE(added.size(), kMaxMessageSize);
+    EXPECT_LE(canceled.size(), kMaxMessageSize);
+    EXPECT_LE(trade.size(), kMaxMessageSize);
+    EXPECT_GE(added.size(), kHeaderSize);
+}
+
+} // namespace
+} // namespace exchange::md

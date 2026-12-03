@@ -21,7 +21,12 @@ find_package(Threads REQUIRED)
 # ---------------------------------------------------------------------------
 # Core library
 # ---------------------------------------------------------------------------
-add_library(exchange STATIC src/order_book.cpp)
+add_library(exchange STATIC
+    src/order_book.cpp
+    src/fast_order_book.cpp
+    src/md/messages.cpp
+    src/md/publisher.cpp
+    src/md/feed_handler.cpp)
 add_library(exchange::exchange ALIAS exchange)
 target_include_directories(exchange PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(exchange PUBLIC Threads::Threads)
@@ -51,6 +56,8 @@ if(EXCHANGE_BUILD_TESTS)
     FetchContent_MakeAvailable(googletest)
 
     add_executable(unit_tests
+        tests/unit/test_small_vector.cpp
+        tests/unit/test_messages.cpp
         tests/unit/test_order_book.cpp
         tests/unit/test_engine.cpp)
     target_link_libraries(unit_tests PRIVATE exchange GTest::gtest_main)
@@ -58,7 +65,8 @@ if(EXCHANGE_BUILD_TESTS)
     add_test(NAME unit_tests COMMAND unit_tests)
 
     add_executable(integration_tests
-        tests/integration/test_scenarios.cpp)
+        tests/integration/test_scenarios.cpp
+        tests/integration/test_market_data.cpp)
     target_link_libraries(integration_tests PRIVATE exchange GTest::gtest_main)
     exchange_enable_warnings(integration_tests)
     add_test(NAME integration_tests COMMAND integration_tests)
@@ -85,6 +93,16 @@ endif()
 # ---------------------------------------------------------------------------
 if(EXCHANGE_BUILD_TOOLS)
     add_executable(latency_bench tools/latency_bench.cpp)
+    target_include_directories(latency_bench PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks)
     target_link_libraries(latency_bench PRIVATE exchange)
     exchange_enable_warnings(latency_bench)
+
+    add_executable(md_publisher_demo tools/md_publisher_demo.cpp)
+    target_link_libraries(md_publisher_demo PRIVATE exchange)
+    exchange_enable_warnings(md_publisher_demo)
+
+    add_executable(md_feed_handler tools/md_feed_handler.cpp)
+    target_link_libraries(md_feed_handler PRIVATE exchange)
+    exchange_enable_warnings(md_feed_handler)
 endif()

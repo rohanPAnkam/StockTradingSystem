@@ -1,0 +1,198 @@
+#include "exchange/md/feed_handler.h"
+
+#include <cerrno>
+#include <cstring>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace exchange::md {
+
+FeedHandler::~FeedHandler() { close(); }
+
+bool FeedHandler::connect(const std::string& host, std::uint16_t port) {
+    close();
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    if (::inet_pton(AF_INET, host.c_str(), &address.sin_addr) != 1) {
+        ::close(fd);
+        return false;
+    }
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&address),
+                  sizeof(address)) != 0) {
+        ::close(fd);
+        return false;
+    }
+    fd_ = fd;
+    buffer_.clear();
+    return true;
+}
+
+void FeedHandler::close() {
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+    buffer_.clear();
+}
+
+void FeedHandler::set_timeout_ms(int milliseconds) {
+    if (fd_ < 0) return;
+    timeval timeout{};
+    timeout.tv_sec = milliseconds / 1000;
+    timeout.tv_usec = static_cast<suseconds_t>((milliseconds % 1000) * 1000);
+    ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+}
+
+bool FeedHandler::poll_message(Message& out) {
+    if (fd_ < 0) return false;
+
+    for (;;) {
+        // Try to decode a complete envelope from the buffer.
+        if (buffer_.size() >= kHeaderSize) {
+            const std::uint32_t length = [&] {
+                std::uint32_t value;
+                std::memcpy(&value, buffer_.data() + 8, sizeof(value));
+                return value; // little-endian host (compile-time checked)
+            }();
+            if (length > kMaxPayloadSize) {
+                return false; // malformed stream
+            }
+            if (buffer_.size() >= kHeaderSize + length) {
+                if (!decode(buffer_.data(), kHeaderSize + length, out)) {
+                    return false;
+                }
+                buffer_.erase(buffer_.begin(),
+                              buffer_.begin() +
+                                  static_cast<std::ptrdiff_t>(kHeaderSize +
+                                                              length));
+                if (!saw_first_message_) {
+                    saw_first_message_ = true;
+                    next_seq_ = out.seq + 1;
+                } else if (out.seq != next_seq_) {
+                    ++seq_gaps_;
+                    next_seq_ = out.seq + 1;
+                } else {
+                    ++next_seq_;
+                }
+                ++messages_received_;
+                apply(out);
+                return true;
+            }
+        }
+
+        // Need more bytes.
+        std::uint8_t chunk[4096];
+        const ssize_t received = ::recv(fd_, chunk, sizeof(chunk), 0);
+        if (received > 0) {
+            buffer_.insert(buffer_.end(), chunk, chunk + received);
+            continue;
+        }
+        if (received == 0) {
+            return false; // orderly disconnect
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        return false;
+    }
+}
+
+void FeedHandler::apply(const Message& message) {
+    switch (message.type) {
+        case MessageType::OrderAdded: {
+            const OrderAdded& added = message.order_added;
+            const Side side = static_cast<Side>(added.side);
+            Resting resting{added.price, side, added.qty};
+            resting_[added.symbol][added.order_id] = resting;
+            ++resting_count_[added.symbol];
+            auto& side_book = side == Side::Buy ? bids_[added.symbol]
+                                                : asks_[added.symbol];
+            side_book[added.price] += added.qty;
+            break;
+        }
+        case MessageType::OrderCanceled: {
+            const OrderCanceled& canceled = message.order_canceled;
+            auto symbol_it = resting_.find(canceled.symbol);
+            if (symbol_it == resting_.end()) break;
+            auto order_it = symbol_it->second.find(canceled.order_id);
+            if (order_it == symbol_it->second.end()) break;
+            const Resting& resting = order_it->second;
+            auto& side_book =
+                resting.side == Side::Buy ? bids_[canceled.symbol]
+                                          : asks_[canceled.symbol];
+            const auto level_it = side_book.find(resting.price);
+            if (level_it != side_book.end()) {
+                if (level_it->second > resting.remaining) {
+                    level_it->second -= resting.remaining;
+                } else {
+                    side_book.erase(level_it);
+                }
+            }
+            symbol_it->second.erase(order_it);
+            if (resting_count_[canceled.symbol] > 0) {
+                --resting_count_[canceled.symbol];
+            }
+            break;
+        }
+        case MessageType::Trade: {
+            const Trade& trade = message.trade;
+            // The maker is resting (its OrderAdded preceded the trade);
+            // the taker's OrderAdded arrives after the trades.
+            auto symbol_it = resting_.find(trade.symbol);
+            if (symbol_it == resting_.end()) break;
+            auto order_it = symbol_it->second.find(trade.maker_id);
+            if (order_it == symbol_it->second.end()) break;
+            Resting& resting = order_it->second;
+            auto& side_book = resting.side == Side::Buy
+                                  ? bids_[trade.symbol]
+                                  : asks_[trade.symbol];
+            const auto level_it = side_book.find(resting.price);
+            if (level_it != side_book.end()) {
+                if (level_it->second > trade.qty) {
+                    level_it->second -= trade.qty;
+                } else {
+                    side_book.erase(level_it);
+                }
+            }
+            if (resting.remaining > trade.qty) {
+                resting.remaining -= trade.qty;
+            } else {
+                symbol_it->second.erase(order_it);
+                if (resting_count_[trade.symbol] > 0) {
+                    --resting_count_[trade.symbol];
+                }
+            }
+            break;
+        }
+    }
+}
+
+FeedHandler::BookView FeedHandler::book(SymbolIndex symbol) const {
+    BookView view;
+    const auto bids_it = bids_.find(symbol);
+    if (bids_it != bids_.end() && !bids_it->second.empty()) {
+        const auto best = bids_it->second.rbegin();
+        view.best_bid = best->first;
+        view.bid_qty = best->second;
+    }
+    const auto asks_it = asks_.find(symbol);
+    if (asks_it != asks_.end() && !asks_it->second.empty()) {
+        const auto best = asks_it->second.begin();
+        view.best_ask = best->first;
+        view.ask_qty = best->second;
+    }
+    const auto count_it = resting_count_.find(symbol);
+    if (count_it != resting_count_.end()) {
+        view.resting_orders = count_it->second;
+    }
+    return view;
+}
+
+} // namespace exchange::md

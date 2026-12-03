@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "exchange/engine.h"
+#include "exchange/fast_order_book.h"
 #include "exchange/order_book.h"
 
 namespace exchange {
@@ -168,6 +169,26 @@ TEST(EngineTest, FullRoundTripThroughEngine) {
     EXPECT_EQ(buy.trades[0].taker_id, buy.order_id);
     EXPECT_EQ(buy.trades[0].price, Px(250.0));
     EXPECT_TRUE(engine.book("TSLA").empty());
+}
+
+TEST(EngineTest, WorksWithOptimizedFastOrderBook) {
+    MatchingEngine<FastOrderBook> engine;
+
+    const AddResult sell = engine.submit(limit(Side::Sell, "TSLA", 250.0, 10));
+    const AddResult buy = engine.submit(limit(Side::Buy, "TSLA", 250.0, 10));
+    ASSERT_EQ(buy.trades.size(), 1u);
+    EXPECT_EQ(buy.trades[0].maker_id, sell.order_id);
+    EXPECT_EQ(buy.trades[0].price, Px(250.0));
+    EXPECT_TRUE(engine.book("TSLA").empty());
+
+    // Resting + cancel through the optimized book.
+    const AddResult rest = engine.submit(limit(Side::Buy, "AAPL", 100.0, 5));
+    EXPECT_EQ(rest.remaining, 5);
+    EXPECT_EQ(engine.book("AAPL").best_bid(), std::optional<Price>(Px(100.0)));
+    const CancelResult canceled = engine.cancel(rest.order_id);
+    EXPECT_EQ(canceled.status, CancelStatus::Canceled);
+    EXPECT_EQ(canceled.removed_qty, 5);
+    EXPECT_TRUE(engine.book("AAPL").empty());
 }
 
 } // namespace

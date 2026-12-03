@@ -1,8 +1,7 @@
 #ifndef EXCHANGE_TRADE_H
 #define EXCHANGE_TRADE_H
 
-#include <vector>
-
+#include "exchange/small_vector.h"
 #include "exchange/types.h"
 
 namespace exchange {
@@ -42,7 +41,9 @@ struct AddResult {
     Quantity canceled{0};    // quantity discarded without executing (IOC
                              // remainder, or the full qty of a rejected FOK)
     RejectReason reject_reason{RejectReason::None};
-    std::vector<Trade> trades;
+    // Inline capacity 4: most orders execute 0-2 trades, so the common path
+    // allocates nothing (see docs/performance-analysis.md).
+    SmallVector<Trade, 4> trades;
 
     // Invariant: filled + remaining + canceled == original qty (when the
     // order passed engine-level validation).

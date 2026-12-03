@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "exchange/fast_order_book.h"
 #include "exchange/order_book.h"
 
 namespace exchange {
@@ -12,8 +13,18 @@ using Q = Quantity;
 
 constexpr Price Px(double v) { return Price4::from_double(v); }
 
+// The full order book test suite runs against both book implementations:
+// the reference book (std containers) and the Phase 3 optimized book
+// (arena + intrusive lists). They must be behaviorally identical.
+template <typename Book>
+class OrderBookTest : public ::testing::Test {};
+
+using BookTypes = ::testing::Types<OrderBook, FastOrderBook>;
+TYPED_TEST_SUITE(OrderBookTest, BookTypes);
+
 // Convenience: submit a GTC limit order with explicit id/sequence.
-AddResult add(OrderBook& book, OrderId id, Sequence seq, Side side, Price price,
+template <typename Book>
+AddResult add(Book& book, OrderId id, Sequence seq, Side side, Price price,
               Quantity qty) {
     return book.add(id, seq, side, OrderType::Limit, TimeInForce::GTC, price,
                     qty);
@@ -23,8 +34,8 @@ AddResult add(OrderBook& book, OrderId id, Sequence seq, Side side, Price price,
 // Phase 1: order management (resting, partial fills, cancellation)
 // ---------------------------------------------------------------------------
 
-TEST(OrderBookTest, LimitOrdersRestWhenNotCrossing) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, LimitOrdersRestWhenNotCrossing) {
+    TypeParam book;
     const AddResult bid = add(book, 1, 1, Side::Buy, Px(100.0), 10);
     const AddResult ask = add(book, 2, 2, Side::Sell, Px(101.0), 5);
 
@@ -45,8 +56,8 @@ TEST(OrderBookTest, LimitOrdersRestWhenNotCrossing) {
     EXPECT_EQ(book.level_count(Side::Sell), 1u);
 }
 
-TEST(OrderBookTest, EqualPriceLimitFullyMatches) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, EqualPriceLimitFullyMatches) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     const AddResult buy = add(book, 2, 2, Side::Buy, Px(100.0), 10);
 
@@ -65,8 +76,8 @@ TEST(OrderBookTest, EqualPriceLimitFullyMatches) {
     EXPECT_EQ(book.best_ask(), std::nullopt);
 }
 
-TEST(OrderBookTest, PartialFillRestsUnfilledRemainder) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, PartialFillRestsUnfilledRemainder) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     const AddResult buy = add(book, 2, 2, Side::Buy, Px(100.0), 15);
 
@@ -86,8 +97,8 @@ TEST(OrderBookTest, PartialFillRestsUnfilledRemainder) {
     EXPECT_EQ(gone.status, CancelStatus::NotFound);
 }
 
-TEST(OrderBookTest, CancelRestingOrderRemovesIt) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, CancelRestingOrderRemovesIt) {
+    TypeParam book;
     add(book, 7, 1, Side::Buy, Px(100.0), 10);
 
     const CancelResult result = book.cancel(7);
@@ -103,8 +114,8 @@ TEST(OrderBookTest, CancelRestingOrderRemovesIt) {
     EXPECT_EQ(book.cancel(7).status, CancelStatus::NotFound);
 }
 
-TEST(OrderBookTest, CancelAfterPartialFillRemovesRemainder) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, CancelAfterPartialFillRemovesRemainder) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     add(book, 2, 2, Side::Buy, Px(100.0), 4); // sell 1 now rests 6
 
@@ -114,15 +125,15 @@ TEST(OrderBookTest, CancelAfterPartialFillRemovesRemainder) {
     EXPECT_TRUE(book.empty());
 }
 
-TEST(OrderBookTest, CancelUnknownIdReportsNotFound) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, CancelUnknownIdReportsNotFound) {
+    TypeParam book;
     const CancelResult result = book.cancel(1234);
     EXPECT_EQ(result.status, CancelStatus::NotFound);
     EXPECT_EQ(result.removed_qty, 0);
 }
 
-TEST(OrderBookTest, TradeExecutesAtMakerPrice) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, TradeExecutesAtMakerPrice) {
+    TypeParam book;
     // Sell aggresses against stacked bids: 101 then 100 (price-time).
     add(book, 1, 1, Side::Buy, Px(100.0), 10);
     add(book, 2, 2, Side::Buy, Px(101.0), 5);
@@ -145,8 +156,8 @@ TEST(OrderBookTest, TradeExecutesAtMakerPrice) {
 // Phase 2: price-time priority
 // ---------------------------------------------------------------------------
 
-TEST(OrderBookTest, TimePriorityWithinSamePriceLevel) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, TimePriorityWithinSamePriceLevel) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     add(book, 2, 2, Side::Sell, Px(100.0), 10);
 
@@ -164,8 +175,8 @@ TEST(OrderBookTest, TimePriorityWithinSamePriceLevel) {
     EXPECT_EQ(book.resting_order_count(), 1u);
 }
 
-TEST(OrderBookTest, PricePriorityBeatsTimePriority) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, PricePriorityBeatsTimePriority) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(101.0), 10); // earlier, worse price
     add(book, 2, 2, Side::Sell, Px(100.0), 10); // later, better price
 
@@ -184,8 +195,8 @@ TEST(OrderBookTest, PricePriorityBeatsTimePriority) {
     EXPECT_EQ(book.resting_order_count(), 1u);
 }
 
-TEST(OrderBookTest, MarketOrderWalksAllLevels) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, MarketOrderWalksAllLevels) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     add(book, 2, 2, Side::Sell, Px(101.0), 10);
     add(book, 3, 3, Side::Sell, Px(102.5), 10);
@@ -205,8 +216,8 @@ TEST(OrderBookTest, MarketOrderWalksAllLevels) {
     EXPECT_EQ(book.best_ask(), std::optional<P>(Px(102.5)));
 }
 
-TEST(OrderBookTest, MarketOrderIntoEmptyBookFillsNothing) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, MarketOrderIntoEmptyBookFillsNothing) {
+    TypeParam book;
     const AddResult buy = book.add(1, 1, Side::Buy, OrderType::Market,
                                    TimeInForce::IOC, P(0), 10);
     EXPECT_TRUE(buy.accepted);
@@ -217,8 +228,8 @@ TEST(OrderBookTest, MarketOrderIntoEmptyBookFillsNothing) {
     EXPECT_TRUE(book.empty());
 }
 
-TEST(OrderBookTest, MarketSellOrderConsumesBids) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, MarketSellOrderConsumesBids) {
+    TypeParam book;
     add(book, 1, 1, Side::Buy, Px(100.0), 10);
     const AddResult sell = book.add(2, 2, Side::Sell, OrderType::Market,
                                     TimeInForce::IOC, P(0), 6);
@@ -235,8 +246,8 @@ TEST(OrderBookTest, MarketSellOrderConsumesBids) {
 // Time-in-force semantics
 // ---------------------------------------------------------------------------
 
-TEST(OrderBookTest, FokFillsAcrossLevelsAtomically) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, FokFillsAcrossLevelsAtomically) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 5);
     add(book, 2, 2, Side::Sell, Px(101.0), 5);
 
@@ -250,8 +261,8 @@ TEST(OrderBookTest, FokFillsAcrossLevelsAtomically) {
     EXPECT_TRUE(book.empty());
 }
 
-TEST(OrderBookTest, FokRejectedLeavesBookUntouched) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, FokRejectedLeavesBookUntouched) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 5);
 
     const AddResult buy = book.add(2, 2, Side::Buy, OrderType::Limit,
@@ -268,8 +279,8 @@ TEST(OrderBookTest, FokRejectedLeavesBookUntouched) {
     EXPECT_EQ(book.resting_order_count(), 1u);
 }
 
-TEST(OrderBookTest, FokMarketOrderAllOrNothing) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, FokMarketOrderAllOrNothing) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     const AddResult ok = book.add(2, 2, Side::Buy, OrderType::Market,
                                   TimeInForce::FOK, P(0), 10);
@@ -284,8 +295,8 @@ TEST(OrderBookTest, FokMarketOrderAllOrNothing) {
     EXPECT_TRUE(fail.trades.empty());
 }
 
-TEST(OrderBookTest, IocPartialFillCancelsRemainder) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, IocPartialFillCancelsRemainder) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 3);
 
     const AddResult buy = book.add(2, 2, Side::Buy, OrderType::Limit,
@@ -298,8 +309,8 @@ TEST(OrderBookTest, IocPartialFillCancelsRemainder) {
     EXPECT_TRUE(book.empty()); // IOC leaves nothing behind
 }
 
-TEST(OrderBookTest, IocWithNoFillLeavesNothing) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, IocWithNoFillLeavesNothing) {
+    TypeParam book;
     const AddResult buy = book.add(1, 1, Side::Buy, OrderType::Limit,
                                    TimeInForce::IOC, Px(100.0), 5);
     EXPECT_TRUE(buy.accepted);
@@ -308,8 +319,8 @@ TEST(OrderBookTest, IocWithNoFillLeavesNothing) {
     EXPECT_TRUE(book.empty());
 }
 
-TEST(OrderBookTest, NoCrossWhenPricesDoNotOverlap) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, NoCrossWhenPricesDoNotOverlap) {
+    TypeParam book;
     add(book, 1, 1, Side::Buy, Px(99.0), 10);
     add(book, 2, 2, Side::Sell, Px(101.0), 10);
     EXPECT_EQ(book.resting_order_count(), 2u);
@@ -317,8 +328,8 @@ TEST(OrderBookTest, NoCrossWhenPricesDoNotOverlap) {
     EXPECT_EQ(book.best_ask(), std::optional<P>(Px(101.0)));
 }
 
-TEST(OrderBookTest, MultipleLevelsBothSides) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, MultipleLevelsBothSides) {
+    TypeParam book;
     for (int i = 0; i < 5; ++i) {
         add(book, static_cast<OrderId>(10 + i), static_cast<Sequence>(10 + i),
             Side::Buy, Px(99.0 - i), 10);
@@ -334,8 +345,8 @@ TEST(OrderBookTest, MultipleLevelsBothSides) {
     EXPECT_EQ(book.resting_qty(Side::Sell), 50);
 }
 
-TEST(OrderBookTest, ResultInvariantHolds) {
-    OrderBook book;
+TYPED_TEST(OrderBookTest, ResultInvariantHolds) {
+    TypeParam book;
     add(book, 1, 1, Side::Sell, Px(100.0), 10);
     const AddResult buy = add(book, 2, 2, Side::Buy, Px(100.0), 15);
     EXPECT_EQ(buy.total_qty(), 15);
