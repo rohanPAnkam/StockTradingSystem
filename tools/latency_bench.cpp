@@ -402,7 +402,20 @@ int main(int argc, char** argv) {
     }
 
     if (!config.csv_out.empty()) {
-        const bool write_header = std::ifstream(config.csv_out).fail();
+        // Header detection must survive an existing-but-empty file (a
+        // crash between `rm` and the first write) — L9 in
+        // docs/audit-report.md.
+        bool write_header = true;
+        {
+            std::ifstream existing(config.csv_out);
+            if (existing) {
+                std::string first_line;
+                if (std::getline(existing, first_line) &&
+                    first_line.rfind("book,mode,", 0) == 0) {
+                    write_header = false;
+                }
+            }
+        }
         if (std::FILE* out =
                 std::fopen(config.csv_out.c_str(), write_header ? "w" : "a")) {
             if (write_header) {

@@ -63,7 +63,8 @@ int main(int argc, char** argv) {
     std::printf("connected to %s:%u\n", host.c_str(), port);
 
     md::Message message;
-    while (handler.poll_message(message)) {
+    while (handler.poll_message(message) ==
+           md::FeedHandler::PollResult::Message) {
         std::printf("[seq %" PRIu64 "] %s", message.seq,
                     type_name(message.type));
         switch (message.type) {

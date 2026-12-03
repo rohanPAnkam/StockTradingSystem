@@ -69,6 +69,15 @@ public:
         std::is_nothrow_move_constructible_v<T>) {
         if (this == &other) return *this;
         clear();
+        // Release our own heap before stealing: clear() keeps the
+        // allocation, and steal_from would overwrite heap_ with the
+        // source's pointer, leaking this block (M1 in
+        // docs/audit-report.md).
+        if (on_heap()) {
+            ::operator delete(heap_);
+            heap_ = nullptr;
+            heap_capacity_ = 0;
+        }
         steal_from(std::move(other));
         return *this;
     }

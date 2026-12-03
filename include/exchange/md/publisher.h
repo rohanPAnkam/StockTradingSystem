@@ -47,12 +47,15 @@ public:
     void run();
     void stop();
 
-    // Statistics / knobs.
+    // Statistics / knobs. max_buffered_bytes is atomic: it may be changed
+    // while serving (reads happen on the publishing thread).
     std::uint64_t messages_published() const { return seq_.load(); }
     std::size_t client_count() const;
-    std::size_t max_buffered_bytes() const { return max_buffered_bytes_; }
+    std::size_t max_buffered_bytes() const {
+        return max_buffered_bytes_.load(std::memory_order_relaxed);
+    }
     void set_max_buffered_bytes(std::size_t bytes) {
-        max_buffered_bytes_ = bytes;
+        max_buffered_bytes_.store(bytes, std::memory_order_relaxed);
     }
 
 private:
@@ -69,7 +72,7 @@ private:
     int listener_fd_{-1};
     std::atomic<bool> stop_requested_{false};
     std::atomic<std::uint64_t> seq_{0};
-    std::size_t max_buffered_bytes_{1u << 20};
+    std::atomic<std::size_t> max_buffered_bytes_{1u << 20};
 
     std::mutex clients_mutex_;
     std::vector<std::unique_ptr<Client>> clients_;

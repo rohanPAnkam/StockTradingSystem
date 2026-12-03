@@ -122,28 +122,34 @@ bool decode(const std::uint8_t* data, std::size_t size, Message& out) {
     out.type = type;
     switch (type) {
         case MessageType::OrderAdded: {
-            if (length < 29) return false; // 8+4+1+8+8
+            // Exact fixed size; trailing bytes are malformed, not
+            // ignored (L4 in docs/audit-report.md).
+            if (length != 29) return false; // 8+4+1+8+8
+            const std::uint8_t side = body[12];
+            if (side > 1) return false; // Side::Sell == 1 (L5)
             out.order_added.order_id = read_u64(body);
             out.order_added.symbol = read_u32(body + 8);
-            out.order_added.side = body[12];
+            out.order_added.side = side;
             out.order_added.price =
                 static_cast<Price>(read_u64(body + 13));
             out.order_added.qty = read_u64(body + 21);
             return true;
         }
         case MessageType::OrderCanceled: {
-            if (length < 20) return false; // 8+4+8
+            if (length != 20) return false; // 8+4+8
             out.order_canceled.order_id = read_u64(body);
             out.order_canceled.symbol = read_u32(body + 8);
             out.order_canceled.removed = read_u64(body + 12);
             return true;
         }
         case MessageType::Trade: {
-            if (length < 37) return false; // 8+8+4+1+8+8
+            if (length != 37) return false; // 8+8+4+1+8+8
+            const std::uint8_t side = body[20];
+            if (side > 1) return false;
             out.trade.maker_id = read_u64(body);
             out.trade.taker_id = read_u64(body + 8);
             out.trade.symbol = read_u32(body + 16);
-            out.trade.taker_side = body[20];
+            out.trade.taker_side = side;
             out.trade.price = static_cast<Price>(read_u64(body + 21));
             out.trade.qty = read_u64(body + 29);
             return true;

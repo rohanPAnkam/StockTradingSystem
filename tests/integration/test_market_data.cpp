@@ -115,13 +115,19 @@ TEST(MarketDataTest, FeedHandlerReconstructsBooksEndToEnd) {
     std::uint64_t trades = 0;
     std::uint64_t adds = 0;
     std::uint64_t cancels = 0;
-    while (handler.poll_message(message)) {
+    md::FeedHandler::PollResult result = md::FeedHandler::PollResult::Closed;
+    while ((result = handler.poll_message(message)) ==
+           md::FeedHandler::PollResult::Message) {
         switch (message.type) {
             case md::MessageType::Trade: ++trades; break;
             case md::MessageType::OrderAdded: ++adds; break;
             case md::MessageType::OrderCanceled: ++cancels; break;
         }
     }
+    // The stream went quiet: poll_message must report Timeout (not
+    // Closed) — the connection is still alive (M3 in
+    // docs/audit-report.md).
+    EXPECT_EQ(result, md::FeedHandler::PollResult::Timeout);
 
     EXPECT_EQ(trades, 4u);    // 2 AAPL, 1 MSFT, 1 TSLA
     EXPECT_EQ(adds, 5u);      // AAPL sell + AAPL buy2, MSFT sell,
@@ -197,6 +203,80 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
     }
     EXPECT_EQ(fixture.publisher.client_count(), 0u);
     slow_client.close();
+}
+
+// Reconnect resets sequence expectations and the reconstructed book: the
+// new connection must not report false gaps against the previous
+// connection's sequence counter, nor keep orders that were seen before
+// the disconnect (M2 in docs/audit-report.md).
+TEST(MarketDataTest, ReconnectResetsSequenceAndBookState) {
+    PublisherFixture fixture;
+    ASSERT_TRUE(fixture.ok);
+
+    const auto wait_for_clients = [&](std::size_t expected) {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(5);
+        while (fixture.publisher.client_count() != expected &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_EQ(fixture.publisher.client_count(), expected);
+    };
+
+    md::FeedHandler handler;
+    ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
+    wait_for_clients(1);
+
+    // First session: two resting orders, both consumed.
+    fixture.publisher.publish_order_added(md::OrderAdded{1, 0, 0, Px(100.0), 10});
+    fixture.publisher.publish_order_added(md::OrderAdded{2, 0, 0, Px(101.0), 5});
+    md::Message message;
+    ASSERT_EQ(handler.poll_message(message), md::FeedHandler::PollResult::Message);
+    ASSERT_EQ(handler.poll_message(message), md::FeedHandler::PollResult::Message);
+    EXPECT_EQ(handler.messages_received(), 2u);
+    EXPECT_EQ(handler.seq_gaps(), 0u);
+    EXPECT_EQ(handler.book(0).resting_orders, 2u);
+    handler.close();
+    wait_for_clients(0); // the dead connection is reaped
+
+    // Second session. The feed has no replay, so publish only after the
+    // new client is attached; the publisher sequence continues from 3.
+    ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
+    wait_for_clients(1);
+    fixture.publisher.publish_order_added(md::OrderAdded{3, 0, 1, Px(200.0), 7});
+    fixture.publisher.publish_order_added(md::OrderAdded{4, 0, 1, Px(201.0), 3});
+
+    ASSERT_EQ(handler.poll_message(message), md::FeedHandler::PollResult::Message);
+    ASSERT_EQ(handler.poll_message(message), md::FeedHandler::PollResult::Message);
+
+    // No false gaps: the counter was re-baselined on reconnect.
+    EXPECT_EQ(handler.seq_gaps(), 0u);
+    // The stale book was discarded: only the second session's orders exist.
+    const auto view = handler.book(0);
+    EXPECT_EQ(view.resting_orders, 2u);
+    ASSERT_TRUE(view.best_ask.has_value());
+    EXPECT_EQ(*view.best_ask, Px(200.0));
+    EXPECT_EQ(view.ask_qty, 7u);
+    handler.close();
+}
+
+// poll_message distinguishes a quiet-but-alive stream (Timeout) from a
+// closed connection (Closed) — M3 in docs/audit-report.md.
+TEST(MarketDataTest, TimeoutIsDistinctFromClosed) {
+    PublisherFixture fixture;
+    ASSERT_TRUE(fixture.ok);
+
+    md::FeedHandler handler;
+    ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
+    handler.set_timeout_ms(150);
+
+    md::Message message;
+    EXPECT_EQ(handler.poll_message(message),
+              md::FeedHandler::PollResult::Timeout);
+
+    handler.close();
+    EXPECT_EQ(handler.poll_message(message),
+              md::FeedHandler::PollResult::Closed);
 }
 
 } // namespace

@@ -101,8 +101,13 @@ void OrderBook::rest_limit(WorkingOrder& order) {
     level.push_back(node);
     const auto node_it = std::prev(level.end());
 
-    locators_.emplace(order.id,
-                      Locator{order.side, level_it, node_it});
+    // Precondition (guaranteed by MatchingEngine): `order.id` is unique.
+    // A duplicate would rest a node that locators_ does not track,
+    // making it uncancellable (L3 in docs/audit-report.md).
+    const auto [locator_it, locator_inserted] =
+        locators_.emplace(order.id, Locator{order.side, level_it, node_it});
+    assert(locator_inserted);
+    (void)locator_it;
     resting_qty_[side_index(order.side)] += order.remaining;
 }
 
@@ -114,8 +119,10 @@ Quantity OrderBook::qty_fillable(OrderType type, Price price, Quantity qty,
         for (const auto& [level_price, level] : asks_) {
             if (!prices_cross(type, price, level_price, side)) break;
             for (const auto& node : level) {
+                // Saturating add: covered < qty holds here, and the book
+                // could legally hold more total qty than uint64 can sum.
+                if (node.remaining >= qty - covered) return qty;
                 covered += node.remaining;
-                if (covered >= qty) return covered;
             }
         }
     } else {
@@ -123,8 +130,8 @@ Quantity OrderBook::qty_fillable(OrderType type, Price price, Quantity qty,
         for (auto it = bids_.rbegin(); it != bids_.rend(); ++it) {
             if (!prices_cross(type, price, it->first, side)) break;
             for (const auto& node : it->second) {
+                if (node.remaining >= qty - covered) return qty;
                 covered += node.remaining;
-                if (covered >= qty) return covered;
             }
         }
     }

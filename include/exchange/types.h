@@ -63,8 +63,20 @@ inline constexpr std::string_view to_string(TimeInForce tif) {
 struct Price4 {
     static constexpr std::int64_t kScale = 10'000;
 
+    // Returns 0 for non-finite or out-of-range inputs. 0 is not a valid
+    // price (the engine rejects price <= 0), so invalid conversions are
+    // rejected downstream instead of silently producing garbage (NaN
+    // would otherwise bypass the engine's price <= 0 check — M6 in
+    // docs/audit-report.md).
     static Price from_double(double value) {
-        return static_cast<Price>(std::llround(value * kScale));
+        if (!std::isfinite(value)) return 0;
+        const double scaled = value * static_cast<double>(kScale);
+        constexpr double kMax =
+            static_cast<double>(std::numeric_limits<Price>::max());
+        constexpr double kMin =
+            static_cast<double>(std::numeric_limits<Price>::min());
+        if (scaled >= kMax || scaled <= kMin) return 0;
+        return static_cast<Price>(std::llround(scaled));
     }
 
     static double to_double(Price price) {

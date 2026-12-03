@@ -78,7 +78,7 @@ void MarketDataPublisher::publish_envelope(
             continue;
         }
         if (client->queue.size() - client->sent + envelope.size() >
-            max_buffered_bytes_) {
+            max_buffered_bytes_.load(std::memory_order_relaxed)) {
             // Slow consumer: drop the connection instead of stalling the
             // feed for other clients.
             client->drop = true;
@@ -217,6 +217,9 @@ void MarketDataPublisher::run() {
             }
 
             if ((events & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                // Guard the drop flag: publish_envelope reads it under
+                // client->mutex (H1 in docs/audit-report.md).
+                std::lock_guard<std::mutex> client_lock(client->mutex);
                 client->drop = true;
             }
             if ((events & POLLOUT) != 0) {
@@ -232,7 +235,11 @@ void MarketDataPublisher::run() {
                     if (written > 0) {
                         client->sent += static_cast<std::size_t>(written);
                         if (client->sent == client->queue.size()) {
-                            client->queue.clear();
+                            // Release drained capacity back to the
+                            // allocator: without the swap each client pins
+                            // up to max_buffered_bytes for its lifetime
+                            // (L6 in docs/audit-report.md).
+                            std::vector<std::uint8_t>().swap(client->queue);
                             client->sent = 0;
                         }
                     } else if (written < 0 && errno != EAGAIN &&

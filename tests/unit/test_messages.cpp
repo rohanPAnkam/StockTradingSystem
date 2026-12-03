@@ -87,6 +87,65 @@ TEST(MessagesTest, RejectsMalformedEnvelopes) {
     EXPECT_FALSE(decode(bad_length.data(), bad_length.size(), message));
 }
 
+TEST(MessagesTest, RejectsInvalidSideBytes) {
+    Message message;
+    const auto good = encode_trade(1, Trade{1, 2, 0, 0, 100, 10});
+    auto bad_side = good;
+    bad_side[kHeaderSize + 20] = 0xFF; // Trade taker_side
+    EXPECT_FALSE(decode(bad_side.data(), bad_side.size(), message));
+
+    const auto added = encode_order_added(1, OrderAdded{1, 0, 0, 100, 10});
+    auto bad_added_side = added;
+    bad_added_side[kHeaderSize + 12] = 7; // OrderAdded side
+    EXPECT_FALSE(decode(bad_added_side.data(), bad_added_side.size(),
+                        message));
+}
+
+TEST(MessagesTest, RejectsNonExactPayloadLengths) {
+    Message message;
+
+    // OrderAdded payload is exactly 29 bytes; 28 is too short.
+    {
+        auto added = encode_order_added(1, OrderAdded{});
+        auto short_frame = added;
+        short_frame.resize(kHeaderSize + 28);
+        const std::uint32_t len = 28;
+        std::memcpy(short_frame.data() + 8, &len, sizeof(len));
+        EXPECT_FALSE(decode(short_frame.data(), short_frame.size(), message));
+    }
+
+    // OrderCanceled payload is exactly 20 bytes; 19 is too short.
+    {
+        auto canceled = encode_order_canceled(1, OrderCanceled{});
+        auto short_frame = canceled;
+        short_frame.resize(kHeaderSize + 19);
+        const std::uint32_t len = 19;
+        std::memcpy(short_frame.data() + 8, &len, sizeof(len));
+        EXPECT_FALSE(decode(short_frame.data(), short_frame.size(), message));
+    }
+
+    // Trade payload is exactly 37 bytes; 36 is too short.
+    {
+        auto trade = encode_trade(1, Trade{});
+        auto short_frame = trade;
+        short_frame.resize(kHeaderSize + 36);
+        const std::uint32_t len = 36;
+        std::memcpy(short_frame.data() + 8, &len, sizeof(len));
+        EXPECT_FALSE(decode(short_frame.data(), short_frame.size(), message));
+    }
+
+    // Trailing bytes are malformed, not ignored (L4): 30 bytes declared
+    // for an OrderAdded whose fixed size is 29.
+    {
+        auto added = encode_order_added(1, OrderAdded{});
+        auto long_frame = added;
+        long_frame.resize(kHeaderSize + 30);
+        const std::uint32_t len = 30;
+        std::memcpy(long_frame.data() + 8, &len, sizeof(len));
+        EXPECT_FALSE(decode(long_frame.data(), long_frame.size(), message));
+    }
+}
+
 TEST(MessagesTest, EnvelopeSizesAreWithinLimits) {
     const auto added = encode_order_added(1, OrderAdded{});
     const auto canceled = encode_order_canceled(1, OrderCanceled{});

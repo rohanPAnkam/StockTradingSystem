@@ -23,6 +23,7 @@ std::uint32_t FastOrderBook::alloc_node(OrderId id, Sequence seq, Price price,
         free_head_ = pool_[index].next;
         pool_[index] = Node{id, seq, price, qty, kNone, kNone, side};
     } else {
+        assert(pool_.size() < kNone); // index must fit in uint32 (L2)
         index = static_cast<std::uint32_t>(pool_.size());
         pool_.push_back(Node{id, seq, price, qty, kNone, kNone, side});
     }
@@ -138,7 +139,12 @@ void FastOrderBook::rest_limit(WorkingOrder& order) {
         pool_[node_index].prev = level.tail;
         level.tail = node_index;
     }
-    locators_.emplace(order.id, node_index);
+    // Precondition (guaranteed by MatchingEngine): `order.id` is unique.
+    // See L3 in docs/audit-report.md.
+    const auto [locator_it, locator_inserted] =
+        locators_.emplace(order.id, node_index);
+    assert(locator_inserted);
+    (void)locator_it;
     resting_qty_[side_index(order.side)] += order.remaining;
 }
 
@@ -152,8 +158,9 @@ Quantity FastOrderBook::qty_fillable(OrderType type, Price price, Quantity qty,
             if (!prices_cross(type, price, level_price, side)) break;
             for (std::uint32_t i = level.head; i != kNone;
                  i = pool_[i].next) {
+                // Saturating add (see L1 in docs/audit-report.md).
+                if (pool_[i].remaining >= qty - covered) return qty;
                 covered += pool_[i].remaining;
-                if (covered >= qty) return covered;
             }
         }
     } else {
@@ -161,8 +168,8 @@ Quantity FastOrderBook::qty_fillable(OrderType type, Price price, Quantity qty,
             if (!prices_cross(type, price, it->first, side)) break;
             for (std::uint32_t i = it->second.head; i != kNone;
                  i = pool_[i].next) {
+                if (pool_[i].remaining >= qty - covered) return qty;
                 covered += pool_[i].remaining;
-                if (covered >= qty) return covered;
             }
         }
     }

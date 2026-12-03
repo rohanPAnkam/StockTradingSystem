@@ -123,8 +123,10 @@ private:
             return it->second;
         }
         const SymbolIndex index = static_cast<SymbolIndex>(books_.size());
-        symbol_map_.emplace(symbol, index);
+        // Push the book first: if the allocation throws, the map must not
+        // reference an out-of-bounds index (M5 in docs/audit-report.md).
         books_.push_back(std::make_unique<Book>());
+        symbol_map_.emplace(symbol, index);
         return index;
     }
 

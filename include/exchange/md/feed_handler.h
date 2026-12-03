@@ -30,17 +30,27 @@ public:
     FeedHandler& operator=(const FeedHandler&) = delete;
 
     // Blocking connect (TCP, no timeout handling beyond OS defaults).
+    // Resets all protocol and book-reconstruction state: a reconnected
+    // handler starts from a clean slate (the feed provides no
+    // snapshot/replay — see docs/known-limitations.md).
     bool connect(const std::string& host, std::uint16_t port);
     void close();
     bool connected() const { return fd_ >= 0; }
 
-    // Sets a receive timeout; poll_message() then returns false when the
+    // Sets a receive timeout; poll_message() then returns Timeout when the
     // stream goes quiet for longer than `milliseconds` (0 = block forever).
     void set_timeout_ms(int milliseconds);
 
-    // Wait for and decode the next message. Returns false on disconnect or
-    // malformed stream. Updates the reconstructed book.
-    bool poll_message(Message& out);
+    // Outcome of poll_message.
+    enum class PollResult : std::uint8_t {
+        Message, // `out` was filled and book state updated
+        Timeout, // no data within the receive timeout; stream is alive
+        Closed,  // orderly disconnect, socket error, or malformed stream
+    };
+
+    // Wait for and decode the next message. Updates the reconstructed book
+    // on Message.
+    PollResult poll_message(Message& out);
 
     // Reconstructed state.
     struct BookView {

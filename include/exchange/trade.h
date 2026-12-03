@@ -18,6 +18,13 @@ struct Trade {
 
 // Callback invoked by MatchingEngine for every execution, in matching order.
 // symbol_index identifies the book the trade occurred in.
+//
+// Contract (M4 in docs/audit-report.md): on_trade is invoked synchronously
+// from MatchingEngine::submit while the engine lock is still held. This
+// preserves the total execution-order guarantee across threads, but it
+// means implementations must not block and must not call back into the
+// engine (submit/cancel/ensure_symbol) — doing so self-deadlocks on the
+// engine's non-recursive mutex.
 class ITradeSink {
 public:
     virtual ~ITradeSink() = default;

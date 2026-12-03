@@ -82,6 +82,29 @@ TEST(SmallVectorTest, MoveConstructionAndAssignment) {
     EXPECT_EQ(e[1], 8);
 }
 
+TEST(SmallVectorTest, HeapToHeapMoveAssignment) {
+    // Regression test for the move-assignment leak (M1 in
+    // docs/audit-report.md): clear() kept the destination heap, then
+    // steal_from overwrote the pointer. Run under ASan to catch the leak.
+    SmallVector<int, 2> dst;
+    for (std::size_t i = 0; i < 10; ++i) {
+        dst.push_back(static_cast<int>(i)); // spills to heap
+    }
+    SmallVector<int, 2> src;
+    for (std::size_t i = 0; i < 10; ++i) {
+        src.push_back(static_cast<int>(100 + i)); // heap too
+    }
+
+    dst = std::move(src);
+
+    EXPECT_EQ(dst.size(), 10u);
+    for (std::size_t i = 0; i < 10; ++i) {
+        EXPECT_EQ(dst[i], static_cast<int>(100 + i));
+    }
+    // The source was emptied without losing its elements.
+    EXPECT_TRUE(src.empty());
+}
+
 TEST(SmallVectorTest, CopyWorksForInlineAndHeap) {
     SmallVector<int, 2> a;
     a.push_back(1);

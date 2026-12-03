@@ -31,6 +31,18 @@ bool FeedHandler::connect(const std::string& host, std::uint16_t port) {
     }
     fd_ = fd;
     buffer_.clear();
+
+    // Reset protocol and reconstruction state: a reconnect must not carry
+    // over the previous connection's sequence expectations or a stale
+    // book (M2 in docs/audit-report.md).
+    saw_first_message_ = false;
+    next_seq_ = 1;
+    messages_received_ = 0;
+    seq_gaps_ = 0;
+    resting_.clear();
+    bids_.clear();
+    asks_.clear();
+    resting_count_.clear();
     return true;
 }
 
@@ -50,8 +62,8 @@ void FeedHandler::set_timeout_ms(int milliseconds) {
     ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 }
 
-bool FeedHandler::poll_message(Message& out) {
-    if (fd_ < 0) return false;
+FeedHandler::PollResult FeedHandler::poll_message(Message& out) {
+    if (fd_ < 0) return PollResult::Closed;
 
     for (;;) {
         // Try to decode a complete envelope from the buffer.
@@ -62,11 +74,11 @@ bool FeedHandler::poll_message(Message& out) {
                 return value; // little-endian host (compile-time checked)
             }();
             if (length > kMaxPayloadSize) {
-                return false; // malformed stream
+                return PollResult::Closed; // malformed stream
             }
             if (buffer_.size() >= kHeaderSize + length) {
                 if (!decode(buffer_.data(), kHeaderSize + length, out)) {
-                    return false;
+                    return PollResult::Closed;
                 }
                 buffer_.erase(buffer_.begin(),
                               buffer_.begin() +
@@ -83,7 +95,7 @@ bool FeedHandler::poll_message(Message& out) {
                 }
                 ++messages_received_;
                 apply(out);
-                return true;
+                return PollResult::Message;
             }
         }
 
@@ -95,12 +107,15 @@ bool FeedHandler::poll_message(Message& out) {
             continue;
         }
         if (received == 0) {
-            return false; // orderly disconnect
+            return PollResult::Closed; // orderly disconnect
         }
         if (errno == EINTR) {
             continue;
         }
-        return false;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return PollResult::Timeout; // quiet stream (SO_RCVTIMEO)
+        }
+        return PollResult::Closed;
     }
 }
 
