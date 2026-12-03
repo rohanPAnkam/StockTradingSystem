@@ -48,6 +48,10 @@ struct AddResult {
     Quantity canceled{0};    // quantity discarded without executing (IOC
                              // remainder, or the full qty of a rejected FOK)
     RejectReason reject_reason{RejectReason::None};
+    // Maker orders whose entire resting quantity was consumed by this
+    // order. MatchingEngine uses these to prune its order-id -> symbol
+    // index exactly, so the index never holds stale entries.
+    SmallVector<OrderId, 4> depleted_makers;
     // Inline capacity 4: most orders execute 0-2 trades, so the common path
     // allocates nothing (see docs/performance-analysis.md).
     SmallVector<Trade, 4> trades;

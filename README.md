@@ -106,5 +106,5 @@ legacy/                earlier simulator code, kept for reference
 ## Scope (documented simplifications)
 
 No self-trade prevention, no priority queues beyond price-time, market data
-has no snapshot/replay or auth, cancellation is O(#symbols), and the engine
-is locked by one mutex. These are called out in the docs where relevant.
+has no snapshot/replay or auth, and the engine is locked by one mutex. These
+are called out in the docs where relevant.

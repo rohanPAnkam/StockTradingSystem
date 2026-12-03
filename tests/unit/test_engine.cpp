@@ -191,5 +191,107 @@ TEST(EngineTest, WorksWithOptimizedFastOrderBook) {
     EXPECT_TRUE(engine.book("AAPL").empty());
 }
 
+// ---------------------------------------------------------------------------
+// Order-id index lifecycle (O(1) cancellation).
+// The engine indexes an id exactly while the order is resting; every
+// transition below must leave order_index_size() == total resting orders.
+// ---------------------------------------------------------------------------
+TEST(EngineTest, OrderIndexTracksRestingOrders) {
+    MatchingEngine<> engine;
+
+    const AddResult a = engine.submit(limit(Side::Buy, "AAPL", 100.0, 5));
+    const AddResult b = engine.submit(limit(Side::Sell, "MSFT", 200.0, 7));
+    EXPECT_EQ(engine.order_index_size(), 2u);
+
+    // Full cancel removes the entry.
+    const CancelResult canceled = engine.cancel(a.order_id);
+    EXPECT_EQ(canceled.status, CancelStatus::Canceled);
+    EXPECT_EQ(engine.order_index_size(), 1u);
+
+    // Cancel again: NotFound, index unchanged.
+    EXPECT_EQ(engine.cancel(a.order_id).status, CancelStatus::NotFound);
+    EXPECT_EQ(engine.order_index_size(), 1u);
+    (void)b;
+}
+
+TEST(EngineTest, OrderIndexPrunedWhenMakerFullyMatched) {
+    MatchingEngine<> engine;
+
+    // Maker rests, then is fully consumed by a taker.
+    const AddResult maker = engine.submit(limit(Side::Sell, "AAPL", 100.0, 10));
+    EXPECT_EQ(engine.order_index_size(), 1u);
+
+    const AddResult taker = engine.submit(limit(Side::Buy, "AAPL", 100.0, 10));
+    EXPECT_EQ(taker.filled, 10u);
+    ASSERT_EQ(taker.depleted_makers.size(), 1u);
+    EXPECT_EQ(taker.depleted_makers[0], maker.order_id);
+
+    // Maker entry pruned; taker fully filled so it is not indexed.
+    EXPECT_EQ(engine.order_index_size(), 0u);
+    EXPECT_EQ(engine.cancel(maker.order_id).status, CancelStatus::NotFound);
+}
+
+TEST(EngineTest, OrderIndexSurvivesPartialFillUntilCancel) {
+    MatchingEngine<> engine;
+
+    const AddResult maker = engine.submit(limit(Side::Sell, "AAPL", 100.0, 10));
+    // Taker partially fills the maker; maker still rests 6.
+    const AddResult taker = engine.submit(limit(Side::Buy, "AAPL", 100.0, 4));
+    EXPECT_EQ(taker.depleted_makers.size(), 0u);
+    EXPECT_EQ(engine.order_index_size(), 1u); // maker only; taker filled
+
+    // Cancel removes the remainder and the entry.
+    const CancelResult canceled = engine.cancel(maker.order_id);
+    EXPECT_EQ(canceled.status, CancelStatus::Canceled);
+    EXPECT_EQ(canceled.removed_qty, 6u);
+    EXPECT_EQ(engine.order_index_size(), 0u);
+}
+
+TEST(EngineTest, OrderIndexNeverHoldsNonRestingOrders) {
+    MatchingEngine<> engine;
+
+    // Market orders never rest.
+    engine.submit(market(Side::Buy, "AAPL", 5));
+    EXPECT_EQ(engine.order_index_size(), 0u);
+
+    // IOC remainder is canceled, never indexed.
+    engine.submit(limit(Side::Sell, "AAPL", 100.0, 5));
+    engine.submit(limit(Side::Buy, "AAPL", 100.0, 9, TimeInForce::IOC));
+    EXPECT_EQ(engine.order_index_size(), 0u);
+
+    // FOK rejection consumes an id but rests nothing.
+    engine.submit(limit(Side::Sell, "AAPL", 100.0, 5));
+    const AddResult fok = engine.submit(
+        limit(Side::Buy, "AAPL", 100.0, 9, TimeInForce::FOK));
+    EXPECT_FALSE(fok.accepted);
+    EXPECT_EQ(engine.order_index_size(), 1u); // the resting sell only
+    EXPECT_EQ(engine.cancel(fok.order_id).status, CancelStatus::NotFound);
+
+    // Market sweep draining many makers prunes them all.
+    const AddResult s1 = engine.submit(limit(Side::Sell, "MSFT", 200.0, 1));
+    const AddResult s2 = engine.submit(limit(Side::Sell, "MSFT", 201.0, 1));
+    const AddResult s3 = engine.submit(limit(Side::Sell, "MSFT", 202.0, 1));
+    EXPECT_EQ(engine.order_index_size(), 4u);
+    const AddResult sweep = engine.submit(market(Side::Buy, "MSFT", 3));
+    EXPECT_EQ(sweep.depleted_makers.size(), 3u);
+    EXPECT_EQ(engine.order_index_size(), 1u); // AAPL sell still rests
+    (void)s1; (void)s2; (void)s3;
+}
+
+TEST(EngineTest, OrderIndexRoutesAcrossSymbols) {
+    MatchingEngine<> engine;
+
+    const AddResult aapl = engine.submit(limit(Side::Buy, "AAPL", 100.0, 5));
+    const AddResult msft = engine.submit(limit(Side::Buy, "MSFT", 200.0, 5));
+    EXPECT_EQ(engine.order_index_size(), 2u);
+
+    const CancelResult canceled = engine.cancel(msft.order_id);
+    EXPECT_EQ(canceled.status, CancelStatus::Canceled);
+    EXPECT_TRUE(engine.book("MSFT").empty());
+    EXPECT_EQ(engine.book("AAPL").resting_qty(Side::Buy), 5u);
+    EXPECT_EQ(engine.order_index_size(), 1u);
+    (void)aapl;
+}
+
 } // namespace
 } // namespace exchange

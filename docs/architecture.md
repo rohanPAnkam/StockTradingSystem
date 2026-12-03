@@ -106,9 +106,10 @@ reference book. The final design keeps map levels. Full experiment numbers:
   baseline for the contention analysis of Phase 3.
 - The engine assigns ids/sequences before the book sees the order; trades
   are delivered to an optional `ITradeSink` in execution order.
-- Cancellation is O(number of symbols) — a documented simplification; the
-  engine cannot safely prune an id→symbol index because maker depletion
-  after a partial fill is not reported back.
+- Cancellation is O(1) via an id → symbol index maintained exactly: the
+  taker is indexed when it rests, maker ids are pruned when fully
+  depleted (books report depletion through `AddResult::depleted_makers`),
+  and cancel attempts remove the entry.
 
 ## Threading model
 

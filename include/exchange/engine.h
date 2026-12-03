@@ -25,9 +25,10 @@ namespace exchange {
 // implementation with the same interface can be swapped in for benchmarks
 // (see benchmarks/micro_benchmarks.cpp and docs/performance-analysis.md).
 //
-// Simplifications (documented): no self-trade prevention, single-symbol
-// market data is out of scope here (Phase 4), and cancellation is O(number
-// of symbols) rather than O(1) — acceptable for a simplified engine.
+// Simplifications (documented): no self-trade prevention, no order
+// modification, and market data is handled by the Phase 4 components.
+// Cancellation is O(1) via the id -> symbol index (maintained exactly by
+// resting inserts, maker-depletion reports, and cancel attempts).
 template <typename Book = OrderBook>
 class MatchingEngine {
 public:
@@ -63,28 +64,43 @@ public:
         result = books_[symbol_index]->add(id, seq, request.side, request.type,
                                            request.tif, request.price,
                                            request.qty);
-        if (result.accepted && trade_sink_ != nullptr) {
-            for (const Trade& trade : result.trades) {
-                trade_sink_->on_trade(symbol_index, trade);
+        if (result.accepted) {
+            // Keep the order-id index exact: makers fully consumed by this
+            // order are pruned, and the taker is indexed only if it rests.
+            for (OrderId maker : result.depleted_makers) {
+                id_to_symbol_.erase(maker);
+            }
+            if (result.remaining > 0) {
+                id_to_symbol_.emplace(id, symbol_index);
+            }
+            if (trade_sink_ != nullptr) {
+                for (const Trade& trade : result.trades) {
+                    trade_sink_->on_trade(symbol_index, trade);
+                }
             }
         }
         return result;
     }
 
-    // Cancel the resting remainder of an order. Thread-safe.
-    // O(number of symbols): the book does not report maker depletion back to
-    // the engine, so id -> symbol cannot be pruned safely here.
+    // Cancel the resting remainder of an order. Thread-safe. O(1): the
+    // id -> symbol index is pruned exactly (resting inserts, maker
+    // depletion, and cancel attempts all maintain it).
     CancelResult cancel(OrderId id) {
         std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& book : books_) {
-            CancelResult result = book->cancel(id);
-            if (result.status == CancelStatus::Canceled) {
-                return result;
-            }
+
+        const auto it = id_to_symbol_.find(id);
+        if (it == id_to_symbol_.end()) {
+            CancelResult result;
+            result.order_id = id;
+            return result; // NotFound
         }
-        CancelResult result;
-        result.order_id = id;
-        return result; // NotFound
+        CancelResult result = books_[it->second]->cancel(id);
+        // Whatever the book answered, this id is no longer resting:
+        // Canceled removed its remainder, NotFound means a concurrent
+        // path already consumed it (the entry cannot survive otherwise,
+        // because depletion is reported back via depleted_makers).
+        id_to_symbol_.erase(it);
+        return result;
     }
 
     // ---- introspection (NOT thread-safe: call when quiesced) ----------
@@ -116,6 +132,10 @@ public:
     OrderId last_order_id() const { return next_order_id_; }
     Sequence last_sequence() const { return next_sequence_; }
 
+    // Number of resting orders currently indexed for O(1) cancellation.
+    // Diagnostic; equals the sum of resting_order_count() across books.
+    std::size_t order_index_size() const { return id_to_symbol_.size(); }
+
 private:
     SymbolIndex symbol_index_of(const std::string& symbol) {
         const auto it = symbol_map_.find(symbol);
@@ -133,6 +153,7 @@ private:
     std::mutex mutex_;
     std::vector<std::unique_ptr<Book>> books_;
     std::unordered_map<std::string, SymbolIndex> symbol_map_;
+    std::unordered_map<OrderId, SymbolIndex> id_to_symbol_;
     ITradeSink* trade_sink_;
     OrderId next_order_id_{0};
     Sequence next_sequence_{0};

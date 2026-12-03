@@ -79,6 +79,9 @@ void OrderBook::match_aggressive(WorkingOrder& order) {
             resting_qty_[side_index(maker_side)] -= qty;
 
             if (node.remaining == 0) {
+                // Report full maker depletion so the engine can prune its
+                // order-id index exactly.
+                order.result->depleted_makers.push_back(node.id);
                 locators_.erase(node.id);
                 level.erase(node_it);
             }
