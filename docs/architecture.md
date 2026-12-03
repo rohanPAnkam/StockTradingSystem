@@ -66,8 +66,8 @@ flowchart LR
 
 ## Order book storage
 
-Two implementations behind the same interface (the whole test suite runs
-against both):
+Two implementations behind the same interface (the typed order-book unit
+suite runs against both; integration tests exercise the reference book):
 
 - **Reference (`OrderBook`)** — per side a `std::map<Price, Level>` where
   `Level` is a `std::list<OrderNode>`; O(1) cancel via an order-id locator
@@ -116,7 +116,8 @@ reference book. The final design keeps map levels. Full experiment numbers:
 - `submit()` and `cancel()` are thread-safe entry points.
 - Property test `ConcurrentSubmissionsPreserveBookInvariants` verifies
   conservation (`submitted == traded + canceled + resting`) under
-  multi-threaded load and is run under ThreadSanitizer.
+  multi-threaded load and passes under ThreadSanitizer (`tsan` preset,
+  verified on macOS arm64).
 
 ## Market data (Phase 4)
 

@@ -29,16 +29,19 @@ constant work:
 - `market_sweep` — each op is a market buy consuming one level; upkeep
   refills drained levels.
 - `cancel` — each op cancels the oldest resting order; upkeep re-adds it.
-- `mixed` — ~10% market buys, ~20% cancels, ~70% limit adds (crossing and
-  resting), rebalanced every 500 ops: an approximation of a retail order
-  flow.
+- `mixed` — ~10% market buys, ~20% cancels, ~70% resting limit adds,
+  rebalanced every 500 ops: an approximation of a retail order flow.
+  (In this mix the limit adds never cross: buys are priced at the
+  spread, sells one tick above — see `benchmarks/workload.h`.)
 
 Two book implementations are measured with identical workloads:
 
 - `reference`: `std::map` levels + `std::list` nodes + `unordered_map`
   locators (`exchange::OrderBook`).
-- `optimized`: arena pool + intrusive level lists + sorted level vector
-  (`exchange::FastOrderBook`).
+- `optimized`: arena node pool + intrusive level lists + `std::map`
+  levels (`exchange::FastOrderBook`). A sorted-level-*vector* variant was
+  prototyped and rejected (O(L) mid-insert shifts at high depth); it is
+  not part of the shipped code — see `docs/performance-analysis.md`.
 
 ## Latency harness
 
@@ -54,12 +57,16 @@ steady_clock` around a single engine call:
   interference is limited to the engine lock (contention measurement);
 - output as CSV (one row per run) and JSON (single canonical run).
 
-Clock caveat: `steady_clock` has 20–30 ns call overhead on macOS, so
-absolute latencies carry that bias and nanosecond-level comparisons should
-use the Google Benchmark numbers or Linux `perf` cycles instead. Percentile
-*tails* (p99.9+) are also sensitive to OS scheduling noise; the macOS
-numbers below were taken with other load on the machine and are indicative,
-not final. For publication-quality numbers run `scripts/bench_linux.sh` on
+Clock caveat: `steady_clock` on Apple Silicon ticks at 24 MHz (~41.7 ns),
+so every reported latency is an exact multiple of that tick and sub-tick
+differences are quantized away (this is why p50 sits at the one-tick
+"42 ns" floor and `min` can be 0 on same-tick reads). Treat sub-100 ns
+values as floors, not exact costs: the true per-op cost is ≤ one tick,
+and wall throughput bounds it from above (16.5 M ops/s ⇒ ~61 ns/op).
+Use Linux `perf` cycles for precise attribution. Percentile *tails*
+(p99.9+) are also sensitive to OS scheduling noise; the macOS numbers
+below were taken with other load on the machine and are indicative, not
+final. For publication-quality numbers run `scripts/bench_linux.sh` on
 an idle Linux box (see below).
 
 ## Build configuration

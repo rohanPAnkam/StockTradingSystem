@@ -15,7 +15,8 @@ if command -v ninja >/dev/null 2>&1; then
 elif [ -x .tools/ninja ]; then
     NINJA="$(pwd)/.tools/ninja"
 else
-    echo "ninja not found (try: ./scripts/bootstrap.sh)" >&2
+    echo "ninja not found" >&2
+    echo "install it (apt/brew install ninja) or drop a binary in .tools/" >&2
     exit 1
 fi
 
@@ -61,11 +62,13 @@ for book in reference optimized; do
     done
 done
 
-echo "==> Canonical latency JSON (used in documentation)"
+echo "==> Canonical latency JSON (used in documentation; also appended to the"
+echo "    CSV so report.md quotes the canonical run, not the noisy matrix row)"
 ./build/release/latency_bench \
     --book=optimized --mode=add_cross --depth=100 \
     --threads=1 --ops=2000000 \
-    --json=bench_results/latency_add_cross_optimized.json
+    --json=bench_results/latency_add_cross_optimized.json \
+    --csv="$LATENCY_CSV"
 
 echo "==> Analyzing results"
 python3 scripts/analyze_benchmarks.py \

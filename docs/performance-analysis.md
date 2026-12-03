@@ -39,6 +39,11 @@ thread, optimized book, 2,000,000 ops:
 A single order (id assignment + book lookup + trade + book update) costs
 ~40-85 ns; the tail is cache/OS effects, not the matching path.
 
+Latency values are quantized to the 41.7 ns `steady_clock` tick on Apple
+Silicon: 42/84 ns are the one- and two-tick floors, and wall throughput
+(16.5 M ops/s ⇒ ~61 ns/op) bounds the true per-op cost from above. See
+the clock caveat in `docs/benchmark-methodology.md`.
+
 ## Experiment 1 — Memory allocations
 
 **Hypothesis:** per-order heap allocations dominate the hot path.
@@ -88,7 +93,10 @@ Three implementations were measured:
 **Sorted-vector prototype — rejected with data.** The flat vector made
 sweeps cache-friendly, but a *new price level inserted mid-book* shifts the
 whole vector tail. At 10,000 levels one insert moved ~80 KB (10k × 16-byte
-level structs), collapsing throughput:
+level structs), collapsing throughput. The table below is a **historical
+prototype run** (the sorted-vector variant no longer exists in the tree,
+so the current pipeline cannot reproduce it — it is recorded here for the
+record):
 
 | Workload @ depth 10,000 | reference | vector prototype | |
 |---|---|---|---|
@@ -110,6 +118,17 @@ latency harness across depths (full table in `bench_results/report.md`):
 | cancel | 53 ns | 48 ns | 1.10x |
 | market_sweep | 84 ns | 69 ns | 1.22x |
 | mixed | 112 ns | 95 ns | 1.18x |
+
+Scope this honestly: in the latency harness the optimized mean improves
+**1.02-1.24x at depth 1000**. In the steady-state Google Benchmark ns/op
+tables the win is within noise at depth 100 (~0.98-1.05x) and
+`add_resting` degrades at depth 10,000 (0.75x in one run) — the two
+instruments disagree on direction at the extreme because they stress
+different things (per-op wall time vs. sustained steady state under
+load). The allocator-recycling benefit of the arena shows most reliably
+in the latency *tails* (p99/max), where the optimized book's maxima are
+consistently lower (e.g. add_resting@10000: 45 µs vs 93 µs). Both
+directions are reported rather than cherry-picked.
 
 ## Experiment 3 — Contention
 
