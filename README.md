@@ -117,6 +117,7 @@ legacy/                earlier simulator code, kept for reference
 - [Benchmark methodology](docs/benchmark-methodology.md)
 - [Linux validation runbook](docs/linux-validation.md)
 - [Source-code audit](docs/audit-report.md)
+- [Final pre-publication review](docs/final-review.md)
 - [Design decisions](docs/design-decisions.md)
 - [Known limitations](docs/known-limitations.md)
 

@@ -46,10 +46,19 @@ code.
 - **Replay is bounded.** The publisher's replay ring holds the last
   ~16 MB of envelopes; a request older than the ring gets
   `ReplayUnavailable` and must fall back to snapshots.
+- **Single publishing thread.** The publisher assumes one thread calls
+  `publish_*` (the engine's event order is a total order only under one
+  producer). Multi-producer publish is not supported; the sharded
+  engine's sequences are per-symbol, so the market data pipeline is
+  designed around the global-lock engine.
 - **Snapshots are capped** at 2000 orders per symbol
-  (`kSnapshotMaxOrders`); a larger book is truncated in the snapshot.
+  (`kSnapshotMaxOrders`); the wire format carries the true
+  `order_count`, so truncation is detectable client-side.
 - **Snapshots are per-symbol** (requested explicitly); there is no
   multi-symbol atomic snapshot.
+- **`publish_*` must not be called from an `ITradeSink` callback**
+  (which runs under the engine lock; the snapshot path takes the engine
+  lock while holding the publication mutex).
 - **Reconnect resets handler state** by design (see
   `design-decisions.md` D14): recovery replays from 1 or snapshots; a
   caller that skips recovery gets an incomplete book without a hard

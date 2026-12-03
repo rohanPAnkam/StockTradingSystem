@@ -193,33 +193,54 @@ default) of every published envelope; clients recover with
 (`ReplayUnavailable(oldest_seq)`); feed handlers apply with a
 sequence watermark so replay/live overlaps are duplicate-safe.
 
-**Snapshot consistency:** capture is serialized against publication by
-`publication_mutex_`; the reply carries the stream sequence it is
-consistent at. Events published before that sequence are included in the
-snapshot and skipped by the watermark; events after apply on top —
-including an event whose *publish* raced the capture, because
-publication is blocked until capture completes.
+**Stream sequences are ENGINE-assigned, one per event.** The engine
+stamps a contiguous sequence on every event (each trade, the resting
+remainder, each cancel) under the same lock that mutates the book —
+assignment after mutation under one lock is airtight: the snapshot
+capture reads (book, sequence) under that lock, so a capture either
+sees an event's sequence and its effect together or neither. The
+sequence counter is separate from the price-time order counter (the
+order counter is consumed by every submission but only events reach
+the wire — sharing one counter made the stream non-contiguous and broke
+handler gap accounting; found by the convergence stress test).
+The publisher no longer numbers events itself; the single-publishing-
+thread contract (known-limitations.md) is what makes multi-producer
+publish ordering well-defined.
 
-**Snapshots carry per-order entries, not aggregated levels.** Aggregated
-levels would strand the handler: subsequent Trade/OrderCanceled
-messages reference individual order ids, so a level-only snapshot makes
-the book silently diverge. Order entries (id/side/price/qty, capped at
-2000 per symbol) let the handler rebuild full order-level state.
+**The first capture design was wrong and was found by testing, not
+review.** The original snapshot read the book and the publisher's
+sequence counter as two separate operations under the publication
+mutex: a submit could mutate the book before the capture and publish
+after it, so the snapshot contained an event's effect while the event
+carried a higher sequence — the handler double-applied it (a
+partially-filled maker decremented twice). The convergence stress test
+(`ConcurrentProducerThreadAndSnapshotsConverge`, 2000 submits from a
+producer thread racing 100 snapshot requests) now proves exact
+reconstruction under that interleaving, deterministically.
+
+**Snapshots carry per-order entries, not aggregated levels.**
+Aggregated levels would strand the handler: subsequent Trade/
+OrderCanceled messages reference individual order ids, so a level-only
+snapshot makes the book silently diverge. Order entries (id/side/
+price/qty, capped at 2000 per symbol) let the handler rebuild full
+order-level state; the wire format carries the true `order_count` so
+truncation is detectable.
 
 **Control messages carry seq 0** (ReplayEnd/ReplayUnavailable/requests):
 they are not stream events, so they neither advance the handler's gap
-tracking nor consume publisher sequence numbers.
+tracking nor consume stream sequences. Stale snapshots (seq ≤ the
+handler's watermark) are **skipped** — applying them would clobber
+newer state (found by the same stress test).
 
 **`connect()` resets handler state; recovery replays from 1.** The
 audit (M2) established that reconnecting with a stale book corrupts
 state silently. The resolution: reset on connect, recover explicitly —
-replay from the ring start (or snapshots when it has expired). The
-watermark still matters for single-connection overlap protection and for
-snapshot sequencing.
+replay from the ring start (or snapshots when it has expired).
 
-**Rejected:** aggregated-level snapshots (state divergence, see above);
-unbounded replay (memory); replay that starts mid-history after a reset
-(rebuilds an incomplete book).
+**Rejected:** aggregated-level snapshots (state divergence);
+unbounded replay (memory); publisher-assigned event sequences
+(not ordered with book mutation — the critical defect above);
+applying stale snapshots (state clobbering).
 
 ## D12. Sanitizer-first development
 

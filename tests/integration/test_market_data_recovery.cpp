@@ -15,6 +15,54 @@ namespace {
 
 constexpr Price Px(double v) { return Price4::from_double(v); }
 
+// Compares the handler's reconstructed book against the engine's book:
+// order counts, best levels, and best-level quantities must agree.
+void expect_books_match(MatchingEngine<>& engine, const md::FeedHandler& handler,
+                        const char* symbol) {
+    const BookSnapshot engine_snap = engine.snapshot(symbol);
+    const auto view = handler.book(engine.symbol_index(symbol));
+
+    ASSERT_EQ(view.resting_orders, engine_snap.order_count);
+    ASSERT_EQ(view.resting_orders, engine_snap.orders.size());
+
+    Price best_bid = 0;
+    Price best_ask = 0;
+    Quantity bid_qty_at_best = 0;
+    Quantity ask_qty_at_best = 0;
+    for (const OrderInfo& order : engine_snap.orders) {
+        if (order.side == Side::Buy) {
+            if (best_bid == 0 || order.price > best_bid) {
+                best_bid = order.price;
+                bid_qty_at_best = order.remaining;
+            } else if (order.price == best_bid) {
+                bid_qty_at_best += order.remaining;
+            }
+        } else {
+            if (best_ask == 0 || order.price < best_ask) {
+                best_ask = order.price;
+                ask_qty_at_best = order.remaining;
+            } else if (order.price == best_ask) {
+                ask_qty_at_best += order.remaining;
+            }
+        }
+    }
+
+    if (best_bid == 0) {
+        EXPECT_FALSE(view.best_bid.has_value());
+    } else {
+        ASSERT_TRUE(view.best_bid.has_value());
+        EXPECT_EQ(*view.best_bid, best_bid);
+        EXPECT_EQ(view.bid_qty, bid_qty_at_best);
+    }
+    if (best_ask == 0) {
+        EXPECT_FALSE(view.best_ask.has_value());
+    } else {
+        ASSERT_TRUE(view.best_ask.has_value());
+        EXPECT_EQ(*view.best_ask, best_ask);
+        EXPECT_EQ(view.ask_qty, ask_qty_at_best);
+    }
+}
+
 struct PublisherFixture {
     md::MarketDataPublisher publisher;
     std::thread thread;
@@ -56,7 +104,7 @@ TEST(MarketDataRecoveryTest, SnapshotReconstructsBookForLateClient) {
     MatchingEngine<> engine;
     md::PublisherBridge bridge(fixture.publisher);
     fixture.publisher.set_snapshot_provider(
-        [&engine](SymbolIndex) { return engine.snapshot("AAPL"); });
+        [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
 
     const auto submit = [&](const OrderRequest& request) {
         const SymbolIndex symbol = engine.ensure_symbol(request.symbol);
@@ -180,7 +228,7 @@ TEST(MarketDataRecoveryTest, ReplayUnavailableFallsBackToSnapshot) {
     MatchingEngine<> engine;
     md::PublisherBridge bridge(fixture.publisher);
     fixture.publisher.set_snapshot_provider(
-        [&engine](SymbolIndex) { return engine.snapshot("AAPL"); });
+        [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
 
     // Engine-driven session big enough to overflow the tiny replay ring.
     for (int i = 0; i < 20; ++i) {
@@ -241,6 +289,157 @@ TEST(MarketDataRecoveryTest, DuplicateOrderAddedIsIdempotent) {
     const auto view = handler.book(0);
     EXPECT_EQ(view.resting_orders, 1u); // not 2
     EXPECT_EQ(view.bid_qty, 10u);       // not 20 (side 0 = Buy)
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot consistency under concurrency: submits and snapshot requests
+// interleave while the publisher captures state. The capture sequence
+// (unique publication lock -> engine read -> seq read) means a submit can
+// land between the engine read and its own publication; the handler's
+// idempotent/skip-unknown application must absorb that overlap and the
+// final reconstructed book must equal the engine's book exactly.
+// ---------------------------------------------------------------------------
+TEST(MarketDataRecoveryTest, ConcurrentSubmitsAndSnapshotsConverge) {
+    PublisherFixture fixture;
+    ASSERT_TRUE(fixture.ok);
+
+    MatchingEngine<> engine;
+    md::PublisherBridge bridge(fixture.publisher);
+    fixture.publisher.set_snapshot_provider(
+        [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
+
+    md::FeedHandler handler;
+    ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
+    fixture.wait_for_clients(1);
+    handler.set_timeout_ms(300);
+
+    const auto submit = [&](const OrderRequest& request) {
+        const SymbolIndex symbol = engine.ensure_symbol(request.symbol);
+        const AddResult result = engine.submit(request);
+        bridge.on_submit(symbol, request, result);
+    };
+
+    for (int i = 0; i < 500; ++i) {
+        OrderRequest request;
+        request.symbol = "AAPL";
+        request.tif = TimeInForce::GTC;
+        if (i % 10 == 0) {
+            // Crossing buy: trades against the resting ask at that price.
+            request.side = Side::Buy;
+            request.type = OrderType::Limit;
+            request.price = Px(101.0 + (i % 40));
+            request.qty = 1;
+        } else if (i % 2 == 0) {
+            request.side = Side::Buy;
+            request.type = OrderType::Limit;
+            request.price = Px(99.0 - (i % 40));
+            request.qty = 1;
+        } else {
+            request.side = Side::Sell;
+            request.type = OrderType::Limit;
+            request.price = Px(101.0 + (i % 40));
+            request.qty = 1;
+        }
+        submit(request);
+        if (i % 7 == 0) {
+            handler.send_snapshot_request(0);
+        }
+    }
+
+    // Drain until the handler has applied the entire published stream.
+    md::Message message;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(10);
+    while (handler.applied_watermark() <
+               fixture.publisher.messages_published() &&
+           std::chrono::steady_clock::now() < deadline) {
+        handler.poll_message(message);
+    }
+    ASSERT_EQ(handler.applied_watermark(),
+              fixture.publisher.messages_published());
+
+    // Stop the serve thread BEFORE the engine dies: in-flight snapshot
+    // requests invoke the provider, which references the engine (the
+    // publisher documents that the provider must stay valid until run()
+    // returns).
+    fixture.publisher.stop();
+    fixture.thread.join();
+
+    // The handler's reconstructed book must equal the engine's book.
+    expect_books_match(engine, handler, "AAPL");
+}
+
+// Multi-threaded variant: a dedicated producer thread publishes while the
+// main thread requests snapshots, so captures race real submissions (the
+// engine stamps stream sequences under its lock, which makes convergence
+// deterministic — see D14 and the snapshot-capture invariant).
+TEST(MarketDataRecoveryTest, ConcurrentProducerThreadAndSnapshotsConverge) {
+    PublisherFixture fixture;
+    ASSERT_TRUE(fixture.ok);
+
+    MatchingEngine<> engine;
+    md::PublisherBridge bridge(fixture.publisher);
+    fixture.publisher.set_snapshot_provider(
+        [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
+
+    md::FeedHandler handler;
+    ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
+    fixture.wait_for_clients(1);
+    handler.set_timeout_ms(300);
+
+    const auto make_request = [](int i) {
+        OrderRequest request;
+        request.symbol = "AAPL";
+        request.tif = TimeInForce::GTC;
+        request.qty = 1;
+        if (i % 10 == 0) {
+            request.side = Side::Buy;
+            request.type = OrderType::Limit;
+            request.price = Px(101.0 + (i % 40));
+        } else if (i % 2 == 0) {
+            request.side = Side::Buy;
+            request.type = OrderType::Limit;
+            request.price = Px(99.0 - (i % 40));
+        } else {
+            request.side = Side::Sell;
+            request.type = OrderType::Limit;
+            request.price = Px(101.0 + (i % 40));
+        }
+        return request;
+    };
+
+    std::thread producer([&] {
+        for (int i = 0; i < 2000; ++i) {
+            const OrderRequest request = make_request(i);
+            const SymbolIndex symbol = engine.ensure_symbol(request.symbol);
+            const AddResult result = engine.submit(request);
+            bridge.on_submit(symbol, request, result);
+        }
+    });
+
+    // Main thread: request snapshots while the producer publishes.
+    for (int i = 0; i < 100; ++i) {
+        handler.send_snapshot_request(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    producer.join();
+
+    md::Message message;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(20);
+    while (handler.applied_watermark() <
+               fixture.publisher.messages_published() &&
+           std::chrono::steady_clock::now() < deadline) {
+        handler.poll_message(message);
+    }
+    ASSERT_EQ(handler.applied_watermark(),
+              fixture.publisher.messages_published());
+
+    // Stop the serve thread BEFORE the engine dies (provider lifetime).
+    fixture.publisher.stop();
+    fixture.thread.join();
+
+    expect_books_match(engine, handler, "AAPL");
 }
 
 } // namespace

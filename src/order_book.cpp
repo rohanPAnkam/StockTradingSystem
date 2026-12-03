@@ -141,6 +141,10 @@ Quantity OrderBook::qty_fillable(OrderType type, Price price, Quantity qty,
     return covered;
 }
 
+bool OrderBook::is_resting(OrderId id) const {
+    return locators_.find(id) != locators_.end();
+}
+
 CancelResult OrderBook::cancel(OrderId id) {
     CancelResult result;
     result.order_id = id;

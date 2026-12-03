@@ -44,6 +44,11 @@ enum class RejectReason : std::uint8_t {
 struct AddResult {
     bool accepted{false};
     OrderId order_id{0};
+    // The stream sequence this submission was stamped with, assigned by
+    // the engine UNDER its lock BEFORE the book mutation. Market data
+    // publication uses it so event ordering agrees with book mutation
+    // ordering (snapshot consistency; see design-decisions.md D14).
+    Sequence seq{0};
     Quantity filled{0};      // quantity executed immediately
     Quantity remaining{0};   // quantity resting (always 0 for market orders)
     Quantity canceled{0};    // quantity discarded without executing (IOC
@@ -72,6 +77,8 @@ struct CancelResult {
     CancelStatus status{CancelStatus::NotFound};
     OrderId order_id{0};
     Quantity removed_qty{0};
+    // Stream sequence stamped under the engine lock (see AddResult::seq).
+    Sequence seq{0};
 };
 
 } // namespace exchange

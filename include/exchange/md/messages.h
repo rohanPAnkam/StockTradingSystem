@@ -86,9 +86,12 @@ struct ReplayRequest {
 };
 
 // Variable-length: one entry per resting order (id, side, price, qty).
+// order_count is the TRUE resting-order count; `orders` may be shorter
+// when the snapshot was truncated at kSnapshotMaxOrders.
 struct SnapshotReply {
     SymbolIndex symbol{0};
-    std::uint64_t seq{0}; // stream sequence the snapshot is consistent at
+    std::uint64_t seq{0};      // stream sequence the snapshot is consistent at
+    std::uint64_t order_count{0};
     std::vector<OrderInfo> orders;
 };
 

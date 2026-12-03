@@ -38,17 +38,23 @@ namespace exchange {
 //    sequence would let a later-arriving order carry an earlier sequence).
 //  - **bucketed symbol table**: 64 hash buckets, each with its own mutex
 //    and map; lookups and creation lock only their bucket, so concurrent
-//    submissions to different symbols never share a lock. A fixed-size
-//    atomic shard array (64 KiB of pointers, 65536 symbols max) makes
-//    shard lookup lock-free.
+//    submissions to different symbols share nothing except the fixed-size
+//    atomic shard array (64 KiB of pointers, 65536 symbols max) for
+//    lock-free shard lookup by cancel(). Submits DO take the symbol's own
+//    bucket mutex — that is per-symbol work, not a shared hot line, but
+//    the claim "no shared lock" would overstate it: symbols that hash
+//    into the same bucket contend with each other.
 //  - trades are delivered while the shard lock is held: order preserved
 //    within a symbol, unspecified across symbols (see ITradeSink).
 //
 // History: v1 used a shared id -> symbol index mutex and a shared_mutex
 // symbol table. Measured at 16 threads it did NOT scale (87 -> 309 ns/op):
-// the "shared" index lock was a hidden global bottleneck. v2 removed every
-// shared lock from the submit path; the v1 measurements are recorded in
-// docs/design-decisions.md D13.
+// the "shared" index lock was a hidden global bottleneck. v2 moved to
+// id-embedded routing and a bucketed symbol table but kept global atomic
+// counters per submit (352 ns/op at 8 threads: cache-line ping-pong).
+// v3 moved all counters per-shard; the submit path then touches only the
+// symbol's own bucket and shard locks. The v1/v2 measurements are recorded
+// in docs/design-decisions.md D13.
 template <typename Book = OrderBook>
 class ShardedMatchingEngine {
 public:
@@ -105,6 +111,16 @@ public:
         result = shard.book->add(id, seq, request.side, request.type,
                                  request.tif, request.price, request.qty);
         if (result.accepted) {
+            // One shard-local stream sequence per event, contiguous per
+            // symbol, assigned under the same lock the capture reads (see
+            // MatchingEngine::submit — separate counter from the
+            // price-time order sequence).
+            const std::size_t event_count =
+                result.trades.size() + (result.remaining > 0 ? 1u : 0u);
+            if (event_count > 0) {
+                result.seq = shard.next_event_seq + 1;
+                shard.next_event_seq += event_count;
+            }
             shard.resting += (result.remaining > 0 ? 1u : 0u);
             shard.resting -= result.depleted_makers.size();
             if (trade_sink_ != nullptr) {
@@ -137,15 +153,23 @@ public:
         SymbolShard& shard = *shard_ptr;
         std::lock_guard<std::mutex> lock(shard.mutex);
         CancelResult result = shard.book->cancel(id);
+        // One shard-local stream event per successful cancel, under the
+        // same lock the capture reads.
         if (result.status == CancelStatus::Canceled) {
+            result.seq = ++shard.next_event_seq;
             --shard.resting;
         }
         return result;
     }
 
-    // Get-or-create the shard for a symbol (thread-safe).
+    // Get-or-create the shard for a symbol (thread-safe). Throws when the
+    // 65536-symbol capacity is exhausted.
     SymbolIndex ensure_symbol(const std::string& symbol) {
-        return shard_of(symbol)->index;
+        SymbolShard* shard = shard_of(symbol);
+        if (shard == nullptr) {
+            throw std::runtime_error("symbol capacity exhausted");
+        }
+        return shard->index;
     }
 
     // ---- introspection (NOT thread-safe: call when quiesced) ----------
@@ -204,9 +228,13 @@ public:
         return total;
     }
 
-    // A consistent snapshot of one symbol's book (thread-safe; used by
-    // market data snapshots).
-    BookSnapshot snapshot(std::string_view symbol) const {
+    // A consistent snapshot of one symbol's book plus the shard-local
+    // sequence it is consistent at, both under the shard lock. NOTE: the
+    // sharded engine's sequences are per-symbol, not a global stream —
+    // the market data pipeline (single global stream) is designed for the
+    // global-lock engine or a single-producer setup; see
+    // docs/known-limitations.md.
+    SnapshotCapture snapshot_capture(std::string_view symbol) const {
         SymbolShard* shard_ptr =
             const_cast<ShardedMatchingEngine*>(this)->find_shard(
                 std::string(symbol));
@@ -214,11 +242,18 @@ public:
             throw std::out_of_range("unknown symbol: " + std::string(symbol));
         }
         std::lock_guard<std::mutex> lock(shard_ptr->mutex);
-        BookSnapshot out;
-        out.symbol = shard_ptr->index;
-        out.order_count = shard_ptr->book->resting_order_count();
-        shard_ptr->book->snapshot_orders(kSnapshotMaxOrders, out.orders);
-        return out;
+        SnapshotCapture capture;
+        capture.book.symbol = shard_ptr->index;
+        capture.book.order_count = shard_ptr->book->resting_order_count();
+        shard_ptr->book->snapshot_orders(kSnapshotMaxOrders,
+                                         capture.book.orders);
+        capture.seq = shard_ptr->next_event_seq;
+        return capture;
+    }
+
+    // Convenience wrapper (book only) for tests and diagnostics.
+    BookSnapshot snapshot(std::string_view symbol) const {
+        return snapshot_capture(symbol).book;
     }
 
 private:
@@ -228,7 +263,8 @@ private:
         explicit SymbolShard(SymbolIndex i) : index(i) {}
         SymbolIndex index;
         std::mutex mutex;
-        Sequence next_seq{0};
+        Sequence next_seq{0};        // price-time priority (order arrivals)
+        Sequence next_event_seq{0};  // contiguous stream events (market data)
         OrderId next_id{0};
         std::size_t resting{0}; // resting order count (guarded by mutex)
         std::unique_ptr<Book> book = std::make_unique<Book>();

@@ -67,6 +67,18 @@ public:
                                            request.tif, request.price,
                                            request.qty);
         if (result.accepted) {
+            // One CONTIGUOUS stream sequence per event (each trade plus
+            // the resting remainder), stamped under the same lock the
+            // snapshot capture reads. A separate counter from the
+            // price-time order sequence keeps the stream gap-free: the
+            // order counter is consumed by every submission, but only
+            // events reach the wire.
+            const std::size_t event_count =
+                result.trades.size() + (result.remaining > 0 ? 1u : 0u);
+            if (event_count > 0) {
+                result.seq = next_event_seq_ + 1;
+                next_event_seq_ += event_count;
+            }
             // Keep the order-id index exact: makers fully consumed by this
             // order are pruned, and the taker is indexed only if it rests.
             for (OrderId maker : result.depleted_makers) {
@@ -97,6 +109,11 @@ public:
             return result; // NotFound
         }
         CancelResult result = books_[it->second]->cancel(id);
+        // One contiguous stream event per successful cancel, stamped under
+        // the same lock the snapshot capture reads (D14).
+        if (result.status == CancelStatus::Canceled) {
+            result.seq = ++next_event_seq_;
+        }
         // Whatever the book answered, this id is no longer resting:
         // Canceled removed its remainder, NotFound means a concurrent
         // path already consumed it (the entry cannot survive otherwise,
@@ -138,16 +155,24 @@ public:
     // Diagnostic; equals the sum of resting_order_count() across books.
     std::size_t order_index_size() const { return id_to_symbol_.size(); }
 
-    // A consistent snapshot of one symbol's book (thread-safe; used by
-    // market data snapshots).
-    BookSnapshot snapshot(std::string_view symbol) const {
+    // A consistent snapshot of one symbol's book plus the stream sequence
+    // it is consistent at, both read under the engine lock (the same lock
+    // under which event sequences are assigned — see SnapshotCapture).
+    // Thread-safe; used by market data snapshots.
+    SnapshotCapture snapshot_capture(std::string_view symbol) const {
         std::lock_guard<std::mutex> lock(mutex_);
-        BookSnapshot out;
-        out.symbol = symbol_map_.at(std::string(symbol));
-        const Book& book = *books_[out.symbol];
-        out.order_count = book.resting_order_count();
-        book.snapshot_orders(kSnapshotMaxOrders, out.orders);
-        return out;
+        SnapshotCapture capture;
+        capture.book.symbol = symbol_map_.at(std::string(symbol));
+        const Book& book = *books_[capture.book.symbol];
+        capture.book.order_count = book.resting_order_count();
+        book.snapshot_orders(kSnapshotMaxOrders, capture.book.orders);
+        capture.seq = next_event_seq_;
+        return capture;
+    }
+
+    // Convenience wrapper (book only) for tests and diagnostics.
+    BookSnapshot snapshot(std::string_view symbol) const {
+        return snapshot_capture(symbol).book;
     }
 
 private:
@@ -171,7 +196,8 @@ private:
     std::unordered_map<OrderId, SymbolIndex> id_to_symbol_;
     ITradeSink* trade_sink_;
     OrderId next_order_id_{0};
-    Sequence next_sequence_{0};
+    Sequence next_sequence_{0};     // price-time priority (order arrivals)
+    Sequence next_event_seq_{0};    // contiguous stream events (market data)
 };
 
 } // namespace exchange

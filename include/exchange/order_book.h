@@ -44,6 +44,9 @@ public:
     // Cancel the resting remainder of an order (O(1)).
     CancelResult cancel(OrderId id);
 
+    // True while the order still rests (O(1)).
+    bool is_resting(OrderId id) const;
+
     // ---- introspection -------------------------------------------------
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;

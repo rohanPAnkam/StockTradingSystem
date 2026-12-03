@@ -27,6 +27,15 @@ MarketDataPublisher::~MarketDataPublisher() {
     if (listener_fd_ >= 0) {
         ::close(listener_fd_);
     }
+    // Close any remaining client fds (run() exits without reaping them).
+    std::lock_guard<std::mutex> lock(clients_mutex_);
+    for (auto& client : clients_) {
+        if (client->fd >= 0) {
+            ::close(client->fd);
+            client->fd = -1;
+        }
+    }
+    clients_.clear();
 }
 
 bool MarketDataPublisher::listen(std::uint16_t port) {
@@ -70,25 +79,24 @@ std::uint16_t MarketDataPublisher::port() const {
 }
 
 void MarketDataPublisher::publish_envelope(
-    std::vector<std::uint8_t> envelope) {
+    std::uint64_t seq, std::vector<std::uint8_t> envelope) {
     {
         // Record for replay (evicting by bytes keeps the ring bounded).
         std::unique_lock<std::shared_mutex> publication_lock(
             publication_mutex_);
-        std::uint64_t message_seq = 0;
-        if (envelope.size() >= kHeaderSize) {
-            std::memcpy(&message_seq, envelope.data() + 12,
-                        sizeof(message_seq));
-        }
         replay_ring_.push_back(envelope);
-        replay_seqs_.push_back(message_seq);
+        replay_seqs_.push_back(seq);
         replay_bytes_ += envelope.size();
         while (replay_bytes_ > replay_max_bytes_ && !replay_ring_.empty()) {
             replay_bytes_ -= replay_ring_.front().size();
             replay_ring_.pop_front();
             replay_seqs_.pop_front();
         }
+        if (seq > last_published_seq_.load(std::memory_order_relaxed)) {
+            last_published_seq_.store(seq, std::memory_order_relaxed);
+        }
     }
+    messages_published_.fetch_add(1, std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(clients_mutex_);
     for (auto& client : clients_) {
@@ -136,31 +144,39 @@ void MarketDataPublisher::enqueue_to_client(
 
 void MarketDataPublisher::enqueue_snapshot(Client& client,
                                            SymbolIndex symbol) {
-    BookSnapshot snapshot;
-    std::uint64_t capture_seq = 0;
+    SnapshotCapture capture;
     {
-        // Serialize capture against publication: events published after
-        // this block carry seq > capture_seq and are applied by the client
-        // on top of the snapshot; events before are already included.
+        // Serialize capture against publication: the engine assigns event
+        // sequences under its lock BEFORE mutating the book, and the
+        // provider reads book+sequence under that same lock — so every
+        // event with seq <= capture.seq is reflected in the snapshot and
+        // none with seq > capture.seq is.
         std::unique_lock<std::shared_mutex> publication_lock(
             publication_mutex_);
         if (!snapshot_provider_) {
             return; // no provider configured
         }
-        snapshot = snapshot_provider_(symbol);
-        capture_seq = seq_.load(std::memory_order_relaxed);
+        try {
+            capture = snapshot_provider_(symbol);
+        } catch (const std::exception&) {
+            // Provider failure (e.g. unknown symbol): do not kill the
+            // serve thread; the client's request goes unanswered.
+            return;
+        }
     }
     SnapshotReply reply;
     reply.symbol = symbol;
-    reply.seq = capture_seq;
-    reply.orders = std::move(snapshot.orders);
-    enqueue_to_client(client, encode_snapshot_reply(capture_seq, reply));
+    reply.seq = capture.seq;
+    reply.order_count = capture.book.order_count;
+    reply.orders = std::move(capture.book.orders);
+    enqueue_to_client(client, encode_snapshot_reply(capture.seq, reply));
 }
 
 void MarketDataPublisher::enqueue_replay(Client& client,
                                          std::uint64_t from_seq) {
     std::unique_lock<std::shared_mutex> publication_lock(publication_mutex_);
-    const std::uint64_t newest = seq_.load(std::memory_order_relaxed);
+    const std::uint64_t newest =
+        last_published_seq_.load(std::memory_order_relaxed);
     const std::uint64_t oldest =
         replay_seqs_.empty() ? newest + 1 : replay_seqs_.front();
 
@@ -202,24 +218,25 @@ void MarketDataPublisher::handle_request(Client& client,
     }
 }
 
-void MarketDataPublisher::publish_order_added(const OrderAdded& payload) {
-    publish_envelope(
-        encode_order_added(seq_.fetch_add(1, std::memory_order_relaxed) + 1,
-                           payload));
+void MarketDataPublisher::publish_order_added(std::uint64_t seq,
+                                              const OrderAdded& payload) {
+    publish_envelope(seq, encode_order_added(seq, payload));
 }
 
 void MarketDataPublisher::publish_order_canceled(
-    const OrderCanceled& payload) {
-    publish_envelope(encode_order_canceled(
-        seq_.fetch_add(1, std::memory_order_relaxed) + 1, payload));
+    std::uint64_t seq, const OrderCanceled& payload) {
+    publish_envelope(seq, encode_order_canceled(seq, payload));
 }
 
-void MarketDataPublisher::publish_trade(const Trade& payload) {
-    publish_envelope(encode_trade(
-        seq_.fetch_add(1, std::memory_order_relaxed) + 1, payload));
+void MarketDataPublisher::publish_trade(std::uint64_t seq,
+                                        const Trade& payload) {
+    publish_envelope(seq, encode_trade(seq, payload));
 }
 
 void MarketDataPublisher::run() {
+    if (listener_fd_ < 0) {
+        return; // run() before listen(): nothing to serve
+    }
     constexpr int kTimeoutMs = 100;
 
     while (!stop_requested_.load(std::memory_order_relaxed)) {

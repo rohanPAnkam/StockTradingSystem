@@ -21,16 +21,24 @@ public:
         : publisher_(publisher) {}
 
     // Call after MatchingEngine::submit with the request and its result.
+    // Events carry ENGINE-assigned stream sequences: the engine stamps one
+    // sequence per event (result.seq = first trade's sequence; the resting
+    // remainder follows the trades). Assignment happens under the engine
+    // lock, which is also where snapshot captures read book+sequence —
+    // the pairing makes recovery exact (D14).
     void on_submit(SymbolIndex symbol, const OrderRequest& request,
                    const AddResult& result) {
+        Sequence seq = result.seq;
         for (const exchange::Trade& trade : result.trades) {
             publisher_.publish_trade(
+                seq++,
                 Trade{trade.maker_id, trade.taker_id, symbol,
                       static_cast<std::uint8_t>(trade.taker_side),
                       trade.price, trade.qty});
         }
         if (result.remaining > 0) {
             publisher_.publish_order_added(
+                seq,
                 OrderAdded{result.order_id, symbol,
                            static_cast<std::uint8_t>(request.side),
                            request.price, result.remaining});
@@ -41,6 +49,7 @@ public:
     void on_cancel(SymbolIndex symbol, const CancelResult& result) {
         if (result.status == CancelStatus::Canceled) {
             publisher_.publish_order_canceled(
+                result.seq,
                 OrderCanceled{result.order_id, symbol, result.removed_qty});
         }
     }

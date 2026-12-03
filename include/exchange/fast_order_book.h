@@ -42,6 +42,7 @@ public:
     AddResult add(OrderId id, Sequence seq, Side side, OrderType type,
                   TimeInForce tif, Price price, Quantity qty);
     CancelResult cancel(OrderId id);
+    bool is_resting(OrderId id) const;
 
     std::optional<Price> best_bid() const;
     std::optional<Price> best_ask() const;

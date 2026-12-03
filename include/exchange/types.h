@@ -57,6 +57,17 @@ struct BookSnapshot {
     std::vector<OrderInfo> orders;
 };
 
+// A book snapshot plus the stream sequence it is consistent at: every
+// event with seq <= capture.seq has its effect reflected in capture.book
+// and no event with seq > capture.seq has. Both are read under the
+// engine's (shard) lock, which is also where event sequences are
+// assigned before mutation — the pairing is what makes recovery correct
+// (see docs/design-decisions.md D14).
+struct SnapshotCapture {
+    BookSnapshot book;
+    Sequence seq{0};
+};
+
 // Cap on orders per symbol in a market data snapshot (bounds the wire
 // payload; documented in docs/known-limitations.md).
 inline constexpr std::size_t kSnapshotMaxOrders = 2000;

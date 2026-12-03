@@ -42,9 +42,17 @@ namespace exchange::md {
 // subscription filtering. POSIX sockets; Linux and macOS.
 class MarketDataPublisher {
 public:
-    // Builds a consistent book snapshot for a symbol index (typically
-    // engine.snapshot(...) resolved by the application).
-    using SnapshotProvider = std::function<BookSnapshot(SymbolIndex)>;
+    // Builds a consistent book snapshot for a symbol index, returning the
+    // book AND the stream sequence it is consistent at (typically
+    // engine.snapshot_capture(...) resolved by the application). Event
+    // sequences are assigned by the ENGINE under its lock before the book
+    // mutation, and the capture reads book+sequence under that same lock —
+    // the pairing is what makes snapshot recovery exact (D14).
+    //
+    // Lifetime contract: the provider may be invoked by the serve thread
+    // at any time until run() returns — the objects it captures (e.g. the
+    // engine) must outlive the serve thread.
+    using SnapshotProvider = std::function<SnapshotCapture(SymbolIndex)>;
 
     MarketDataPublisher() = default;
     ~MarketDataPublisher();
@@ -59,9 +67,29 @@ public:
 
     // Fan an event out to every connected client. Thread-safe. Also
     // recorded in the replay ring.
-    void publish_order_added(const OrderAdded& payload);
-    void publish_order_canceled(const OrderCanceled& payload);
-    void publish_trade(const Trade& payload);
+    //
+    // `seq` is the ENGINE-assigned stream sequence (AddResult::seq /
+    // CancelResult::seq); it is authoritative for ordering. The publisher
+    // assumes a SINGLE publishing thread (the engine's event order is a
+    // total order only under one producer — see known-limitations.md);
+    // publish_* must NOT be called from an ITradeSink callback, which
+    // runs under the engine lock (the snapshot path takes the engine lock
+    // while holding publication_mutex_ — documented lock order).
+    void publish_order_added(std::uint64_t seq, const OrderAdded& payload);
+    void publish_order_canceled(std::uint64_t seq,
+                                const OrderCanceled& payload);
+    void publish_trade(std::uint64_t seq, const Trade& payload);
+
+    // Convenience auto-numbering for tests and single-threaded tools.
+    void publish_order_added(const OrderAdded& payload) {
+        publish_order_added(next_seq(), payload);
+    }
+    void publish_order_canceled(const OrderCanceled& payload) {
+        publish_order_canceled(next_seq(), payload);
+    }
+    void publish_trade(const Trade& payload) {
+        publish_trade(next_seq(), payload);
+    }
 
     void set_snapshot_provider(SnapshotProvider provider);
     void set_replay_max_bytes(std::size_t bytes);
@@ -73,7 +101,12 @@ public:
 
     // Statistics / knobs. max_buffered_bytes is atomic: it may be changed
     // while serving (reads happen on the publishing thread).
-    std::uint64_t messages_published() const { return seq_.load(); }
+    std::uint64_t messages_published() const {
+        return messages_published_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t last_published_seq() const {
+        return last_published_seq_.load(std::memory_order_relaxed);
+    }
     std::size_t client_count() const;
     std::size_t max_buffered_bytes() const {
         return max_buffered_bytes_.load(std::memory_order_relaxed);
@@ -92,16 +125,23 @@ private:
         std::mutex mutex;
     };
 
-    void publish_envelope(std::vector<std::uint8_t> envelope);
+    void publish_envelope(std::uint64_t seq,
+                          std::vector<std::uint8_t> envelope);
     void handle_request(Client& client, const Message& request);
     void enqueue_snapshot(Client& client, SymbolIndex symbol);
     void enqueue_replay(Client& client, std::uint64_t from_seq);
     void enqueue_to_client(Client& client,
                            std::vector<std::uint8_t> envelope);
+    std::uint64_t next_seq() const {
+        return last_published_seq_.load(std::memory_order_relaxed) + 1;
+    }
 
     int listener_fd_{-1};
     std::atomic<bool> stop_requested_{false};
-    std::atomic<std::uint64_t> seq_{0};
+    // Diagnostic count of published envelopes and the last stream sequence
+    // (authoritative seqs come from the engine via publish_*).
+    std::atomic<std::uint64_t> messages_published_{0};
+    std::atomic<std::uint64_t> last_published_seq_{0};
     std::atomic<std::size_t> max_buffered_bytes_{1u << 20};
 
     // Serializes snapshot capture against publication (see class comment).

@@ -85,9 +85,10 @@ FeedHandler::PollResult FeedHandler::poll_message(Message& out) {
                               buffer_.begin() +
                                   static_cast<std::ptrdiff_t>(kHeaderSize +
                                                               length));
-                if (out.seq != 0) {
-                    // Control messages (ReplayEnd/ReplayUnavailable and
-                    // requests) carry seq 0 and do not advance the stream.
+                if (out.seq != 0 && out.seq > applied_watermark_) {
+                    // Gap tracking runs only for events above the
+                    // watermark: duplicates replayed below it are expected
+                    // and must not count as gaps.
                     if (!saw_first_message_) {
                         saw_first_message_ = true;
                         next_seq_ = out.seq + 1;
@@ -99,21 +100,20 @@ FeedHandler::PollResult FeedHandler::poll_message(Message& out) {
                     }
                 }
                 ++messages_received_;
-                // Duplicate-safe application: skip anything at or below the
-                // watermark (replayed/snapshotted effects already applied).
-                // Snapshots always apply — they are explicit state
-                // replacement — and raise the watermark to their seq.
+                // Duplicate-safe application. The invariant is that the
+                // reconstructed state is complete through
+                // applied_watermark_: events below it were already applied
+                // (or their effects came in via snapshot/replay), and a
+                // snapshot with seq <= watermark is STALE — applying it
+                // would clobber newer state (its capture predates events
+                // we already applied; found by
+                // ConcurrentSubmitsAndSnapshotsConverge).
                 if (out.type == MessageType::ReplayEnd) {
                     applied_watermark_ = std::max(
                         applied_watermark_, out.replay_end.end_seq);
-                } else if (out.type == MessageType::SnapshotReply ||
-                           (out.seq != 0 && out.seq > applied_watermark_)) {
-                    apply(out);
-                    applied_watermark_ =
-                        out.type == MessageType::SnapshotReply
-                            ? std::max(applied_watermark_,
-                                       out.snapshot_reply.seq)
-                            : out.seq;
+                } else if (out.seq != 0 && out.seq > applied_watermark_) {
+                    apply(out); // SnapshotReply replaces symbol state
+                    applied_watermark_ = out.seq;
                 }
                 return PollResult::Message;
             }

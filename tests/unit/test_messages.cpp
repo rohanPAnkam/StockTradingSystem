@@ -146,6 +146,68 @@ TEST(MessagesTest, RejectsNonExactPayloadLengths) {
     }
 }
 
+TEST(MessagesTest, SnapshotReplyRoundtrip) {
+    SnapshotReply reply;
+    reply.symbol = 2;
+    reply.seq = 42;
+    reply.order_count = 3;
+    reply.orders = {
+        OrderInfo{1, Side::Buy, Price4::from_double(100.0), 10},
+        OrderInfo{2, Side::Sell, Price4::from_double(101.0), 5},
+        OrderInfo{3, Side::Sell, Price4::from_double(101.5), 7},
+    };
+    const auto envelope = encode_snapshot_reply(42, reply);
+
+    Message message;
+    ASSERT_TRUE(decode(envelope.data(), envelope.size(), message));
+    EXPECT_EQ(message.type, MessageType::SnapshotReply);
+    EXPECT_EQ(message.snapshot_reply.symbol, 2u);
+    EXPECT_EQ(message.snapshot_reply.seq, 42u);
+    EXPECT_EQ(message.snapshot_reply.order_count, 3u);
+    ASSERT_EQ(message.snapshot_reply.orders.size(), 3u);
+    EXPECT_EQ(message.snapshot_reply.orders[0].order_id, 1u);
+    EXPECT_EQ(message.snapshot_reply.orders[0].side, Side::Buy);
+    EXPECT_EQ(message.snapshot_reply.orders[2].price,
+              Price4::from_double(101.5));
+    EXPECT_EQ(message.snapshot_reply.orders[2].remaining, 7u);
+}
+
+TEST(MessagesTest, SnapshotReplyTruncationIsRepresentable) {
+    // order_count > entries models a truncated snapshot; decode accepts
+    // it and the handler can detect the truncation from the counts.
+    SnapshotReply reply;
+    reply.symbol = 0;
+    reply.seq = 5;
+    reply.order_count = 2500; // > kSnapshotMaxOrders
+    reply.orders = {OrderInfo{1, Side::Buy, Price4::from_double(100.0), 1}};
+    const auto envelope = encode_snapshot_reply(5, reply);
+
+    Message message;
+    ASSERT_TRUE(decode(envelope.data(), envelope.size(), message));
+    EXPECT_EQ(message.snapshot_reply.order_count, 2500u);
+    EXPECT_EQ(message.snapshot_reply.orders.size(), 1u);
+}
+
+TEST(MessagesTest, SnapshotReplyRejectsMalformedFrames) {
+    Message message;
+    const auto good = encode_snapshot_reply(
+        1, SnapshotReply{0, 1, 1, {OrderInfo{1, Side::Buy, Price4::from_double(100.0), 1}}});
+
+    // Truncated payload (prefix + partial entry).
+    EXPECT_FALSE(decode(good.data(), good.size() - 3, message));
+
+    // order_count smaller than the entry count is malformed.
+    auto bad = good;
+    const std::uint64_t small = 0;
+    std::memcpy(bad.data() + kHeaderSize + 12, &small, sizeof(small));
+    EXPECT_FALSE(decode(bad.data(), bad.size(), message));
+
+    // Invalid side byte inside an entry.
+    auto bad_side = good;
+    bad_side[kHeaderSize + 20 + 8] = 0xFF;
+    EXPECT_FALSE(decode(bad_side.data(), bad_side.size(), message));
+}
+
 TEST(MessagesTest, EnvelopeSizesAreWithinLimits) {
     const auto added = encode_order_added(1, OrderAdded{});
     const auto canceled = encode_order_canceled(1, OrderCanceled{});

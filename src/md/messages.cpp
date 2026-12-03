@@ -114,10 +114,10 @@ std::vector<std::uint8_t> encode_replay_request(
 std::vector<std::uint8_t> encode_snapshot_reply(
     std::uint64_t seq, const SnapshotReply& payload) {
     std::vector<std::uint8_t> body;
-    body.reserve(16 + 25 * payload.orders.size());
+    body.reserve(20 + 25 * payload.orders.size());
     append_u32(body, payload.symbol);
     append_u64(body, payload.seq);
-    append_u32(body, static_cast<std::uint32_t>(payload.orders.size()));
+    append_u64(body, payload.order_count);
     for (const OrderInfo& order : payload.orders) {
         append_u64(body, order.order_id);
         body.push_back(static_cast<std::uint8_t>(order.side));
@@ -224,19 +224,19 @@ bool decode(const std::uint8_t* data, std::size_t size, Message& out) {
             return true;
         }
         case MessageType::SnapshotReply: {
-            // Fixed prefix (4+8+4) + 25 bytes per order entry.
-            if (length < 16 || (length - 16) % 25 != 0) return false;
-            const std::uint32_t count = read_u32(body + 12);
-            if (count > kSnapshotMaxOrders ||
-                static_cast<std::size_t>(count) != (length - 16) / 25) {
-                return false;
-            }
+            // Fixed prefix (4+8+8) + 25 bytes per order entry.
+            if (length < 20 || (length - 20) % 25 != 0) return false;
+            const std::size_t entry_count = (length - 20) / 25;
+            if (entry_count > kSnapshotMaxOrders) return false;
+            const std::uint64_t order_count = read_u64(body + 12);
+            if (order_count < entry_count) return false; // malformed
             out.snapshot_reply.symbol = read_u32(body);
             out.snapshot_reply.seq = read_u64(body + 4);
+            out.snapshot_reply.order_count = order_count;
             out.snapshot_reply.orders.clear();
-            out.snapshot_reply.orders.reserve(count);
-            const std::uint8_t* entry = body + 16;
-            for (std::uint32_t i = 0; i < count; ++i) {
+            out.snapshot_reply.orders.reserve(entry_count);
+            const std::uint8_t* entry = body + 20;
+            for (std::size_t i = 0; i < entry_count; ++i) {
                 const std::uint8_t side = entry[8];
                 if (side > 1) return false;
                 out.snapshot_reply.orders.push_back(OrderInfo{
