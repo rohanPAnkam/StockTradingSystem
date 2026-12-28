@@ -156,9 +156,11 @@ through three versions, each motivated by measurement:
   atomics. **Rejected with data.**
 - **v3 (shipped)**: all counters per-shard; the submit path touches **no
   shared cache line** except the bucket mutex (different symbols hash to
-  different buckets) and the shard mutex. Measured: 47.9 M ops/s at 4
-  threads (3.1x scaling), p99.9 84 ns, versus 5.1 M ops/s for the global
-  engine at the same thread count.
+  different buckets) and the shard mutex. Measured: 29.7-43.9 M ops/s at 4
+  threads across recorded runs (~2.5-3.1x scaling), p99.9 in the
+  sub-microsecond range, versus 5.1-5.7 M ops/s for the global engine at
+  the same thread count (the ratio moves with host load; direction
+  stable).
 
 **Why id-embedded routing:** cancellation decodes the symbol from the
 order id — O(1) routing with no shared index at all. Consequence: ids

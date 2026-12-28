@@ -36,9 +36,11 @@ recovery. Built to be correct, measured and explainable.
   malformed-protocol suite.
 - **Performance** (Apple M2, release, `add_cross` at book depth 100):
   **15.6 M orders/s single-threaded** (p50 42 ns, p99 84 ns, p99.9
-  125 ns); the per-symbol sharded engine scales to **43.9 M orders/s at
-  4 threads** (p99.9 250 ns) where the global-lock engine reaches 5.1 M
-  — same run, same workload, same conditions.
+  125 ns); the per-symbol sharded engine scales to **29.7–43.9 M
+  orders/s at 4 threads across two recorded runs** (5.2–8.6× the
+  global-lock engine, which is 5.1–5.7 M at 4 threads) — same run, same
+  conditions; absolute scaling moves with host load, the direction does
+  not.
 - **Reproduce:** `./scripts/run_benchmarks.sh` (macOS/Linux) ·
   `./scripts/linux-validate.sh` (Linux: all suites + benchmarks + perf).
 - **Linux validation:** all four suites pass on Ubuntu 24.04 **aarch64**

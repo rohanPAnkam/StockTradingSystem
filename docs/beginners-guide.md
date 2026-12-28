@@ -343,7 +343,7 @@ The headline comparison (contention = many threads sharing the engine):
 | threads | one global lock | per-symbol sharded engine |
 |---|---|---|
 | 1 | 15.6 M ops/s | 15.3 M ops/s |
-| 4 | **5.1 M** (lock contention!) | **43.9 M** |
+| 4 | **5.1-5.7 M** (lock contention!) | **29.7-43.9 M** (two runs) |
 | 8 | 4.2 M | 40.5 M |
 
 Lesson: one lock serializes everything — more threads make it *slower*

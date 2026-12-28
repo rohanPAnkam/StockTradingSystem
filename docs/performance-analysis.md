@@ -35,8 +35,8 @@ thread, optimized book, 2,000,000 ops (canonical run,
 
 | Metric | Value |
 |---|---|
-| Throughput | **16.1 M ops/s** |
-| mean | 45 ns |
+| Throughput | **12.9–16.1 M ops/s across recorded runs** (latest canonical: 12.9 M; 1M-op matrix runs: 15.6 M) |
+| mean | 45–56 ns |
 | p50 | 42 ns |
 | p90 | 42 ns |
 | p99 | 84 ns |
@@ -44,7 +44,8 @@ thread, optimized book, 2,000,000 ops (canonical run,
 | max | 7.4 µs (OS noise) |
 
 A single order (id assignment + book lookup + trade + book update) costs
-one to two clock ticks (~40-85 ns).
+one to two clock ticks (~40-85 ns). Percentiles are stable across runs
+(42/84/125 ns); absolute throughput moves a few M ops/s with host load.
 
 ## Experiment 1 — Memory allocations
 
@@ -200,25 +201,31 @@ D13) went through three measured iterations:
 | v3 | v2 + all counters per-shard: **zero shared cache lines in the submit path** | 115 ns/op, scales |
 
 **Final comparison** (latency harness, add_cross depth 100, per-thread
-symbols, reference book; this machine is 4 P-cores + 4 E-cores with
-background load):
+symbols; this machine is 4 P-cores + 4 E-cores with background load).
+Two recorded runs on the same host — the absolute sharded numbers are
+host-load sensitive, the direction is not:
 
-| threads | global engine total ops/s | sharded engine total ops/s | sharded p50 / p99 / p99.9 |
+| threads | global ops/s (run A / run B) | sharded ops/s (run A / run B) | sharded p99.9 (run B) |
 |---|---|---|---|
-| 1 | 15.6 M | 15.3 M | 42 / 84 / 84 ns |
-| 2 | 9.8 M | **28.8 M** (1.9x) | 42 / 84 / 167 ns |
-| 4 | 5.1 M | **43.9 M** (2.9x, ~8.6x the global engine) | 42 / 167 / 250 ns |
-| 8 | 4.2 M | 40.5 M | 83 / 292 / 500 ns |
-| 16 | 3.5 M | 36.4 M | 83 / 542 / 2.7 µs |
+| 1 | 15.6 M / 15.58 M | 15.3 M / 12.04 M | 125 ns |
+| 2 | 9.8 M / 8.59 M | 28.8 M / 23.61 M | 167 ns |
+| 4 | 5.1 M / 5.72 M | **43.9 M / 29.68 M** | 583 ns |
+| 8 | 4.2 M / 3.80 M | 40.5 M / 28.62 M | 709 ns |
+| 16 | 3.5 M / 3.63 M | 36.4 M / 29.77 M | 2.5 µs |
 
-(Reproducible pipeline run, `scripts/run_benchmarks.sh`; a separate
-manual best run reached 47.9 M ops/s at 4 threads. Both recorded.)
+Run A is the earlier pipeline run; run B is the post-review pipeline run
+(`scripts/run_benchmarks.sh`, same CSV/conditions). At 4 threads the
+sharded engine is **8.6× (run A) and 5.2× (run B)** the global engine; a
+manual best run reached 47.9 M ops/s. Quote the range (≈5–9×) and always
+a same-run comparison — the ratio moves with scheduler/background load,
+while the pattern (global collapses with threads, sharded scales then
+flattens) is stable across runs and reproduces on the Linux VM.
 
 The global engine collapses under contention (its p99.9 reaches 713 µs
-at 16 threads) while the sharded engine scales ~3.1x on the four
-performance cores and holds p99.9 at ~0.5 µs. At 8+ threads the machine
-is oversubscribed (4 P-cores + background load), so scaling flattens —
-clean 8/16-thread numbers require the Linux box.
+at 16 threads) while the sharded engine scales on the four performance
+cores and holds p99.9 in the sub-microsecond range at 4 threads. At 8+
+threads the machine is oversubscribed (4 P-cores + background load), so
+scaling flattens — clean 8/16-thread numbers require a quiet machine.
 
 **Same-symbol contention does not benefit from sharding** (one hot
 symbol serializes on its shard mutex; measured ~equal to the global

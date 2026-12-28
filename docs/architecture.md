@@ -121,10 +121,10 @@ Two engines with identical matching semantics:
   embed the symbol index (O(1) cancel routing, no shared index); 64
   hash buckets for the symbol table; fixed 65536-symbol shard array;
   per-shard sequences assigned under the shard lock (price-time priority
-  stays exact). Measured: 47.9 M ops/s at 4 threads vs 5.1 M ops/s for
-  the global engine at the same thread count, with p99.9 held at 84 ns
-  (see docs/performance-analysis.md Experiment 5; design history in
-  docs/design-decisions.md D13).
+  stays exact). Measured: 29.7-43.9 M ops/s at 4 threads across recorded
+  runs (global engine: 5.1-5.7 M at the same thread count), p99.9 in the
+  sub-microsecond range (see docs/performance-analysis.md Experiment 5;
+  design history in docs/design-decisions.md D13).
 
 Both engines: `OrderBook` is **not** thread-safe — the engine owns the
 locking. Trade callbacks run under the (shard) lock: order preserved

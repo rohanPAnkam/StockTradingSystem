@@ -158,10 +158,12 @@ line except the symbol's own bucket.
   were still global atomics updated per submit — cache-line ping-pong:
   352 ns/op at 8 threads.
 - v3: all counters per shard. Submit touches only the symbol's bucket
-  lock + shard lock. Result: 28.8M @ 2 threads, **43.9M @ 4** (3× single
-  thread), p99.9 250 ns, while the global engine is at 5.1M @ 4 — same
-  run, same workload (`add_cross`, depth 100, optimized book, 200k
-  ops/thread). 8.60×.
+  lock + shard lock. Result: run A 28.8M @ 2 threads, **43.9M @ 4** (~3x
+  single thread), p99.9 250 ns, while the global engine is at 5.1M @ 4 —
+  same run, same workload (`add_cross`, depth 100, optimized book, 200k
+  ops/thread), 8.60x. A later post-review run on the same host gave
+  23.6M @ 2 and 29.7M @ 4 vs 5.7M global (5.19x): quote 5-9x, always
+  same-run; host load moves the absolute numbers.
 
 **"Memory ordering — what do you actually rely on?"**
 - `shards_[index].store(ptr, release)` / `.load(acquire)`: the shard is
@@ -283,8 +285,12 @@ educational scope.
   separate baseline (never compare absolute latency across hardware).
 - **The 8.60× comparison is like-for-like:** same CSV row set, same run:
   `add_cross`, depth 100, optimized book, 200,000 ops/thread, global vs
-  sharded, threads 1-16. 5,102,212 vs 43,903,577 at 4 threads =
-  8.60×; p99.9 250 ns.
+  sharded, threads 1-16. Recorded run A: 5,102,212 vs 43,903,577 at 4
+  threads = 8.60×; run B (post-review pipeline, same host/workload):
+  5,720,000 vs 29,680,000 = 5.19×. Quote the range (5–9×) and always a
+  same-run ratio — absolute sharded throughput moves with host load, the
+  pattern (global collapses, sharded scales then flattens) is stable and
+  reproduces on the Linux VM.
 - **What I'd distrust / fix next:** no CPU affinity pinning on macOS
   (taskset-equivalent impossible), background load, 4P+4E cores → 8/16
   thread scaling flattens for hardware reasons; perf counters and
@@ -347,7 +353,7 @@ educational scope.
 1. Problem + 60s pitch (§0).
 2. One order through the engine, including FOK and cancel (§2).
 3. The two books + equivalence proof + the rejected vector (§3).
-4. Contention story v1→v2→v3 + measured 8.60× (§4) — the centrepiece.
+4. Contention story v1→v2→v3 + measured 5–8.6× (§4) — the centrepiece.
 5. Snapshot consistency + the bug the stress test found (§5) — shows
    testing discipline.
 6. Benchmarks: what's measured, what's quantized, what's pending (§6).

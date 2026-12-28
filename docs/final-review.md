@@ -13,7 +13,7 @@ review found and how they were resolved.
 | Price-time priority, both books | typed unit suite + 5000-op randomized equivalence test (`tests/integration/test_invariants.cpp`) | identical ledgers, deterministic |
 | Reference/optimized book equivalence | same suite, byte-identical trade sequences + final books | ✅ |
 | Order-id lifecycle, O(1) cancel | `test_engine.cpp` lifecycle tests; index invariant asserted in concurrent conservation test | ✅ |
-| Sharded engine scaling | pipeline artifacts `bench_results/latency.csv`: global 5,102,212 vs sharded 43,903,577 ops/s at 4 threads, identical conditions (same book, depth, ops/thread, run) | 8.60x, p99.9 250 ns |
+| Sharded engine scaling | pipeline artifacts `bench_results/latency.csv`: global 5,102,212 vs sharded 43,903,577 ops/s at 4 threads, identical conditions (same book, depth, ops/thread, run) | 8.60x, p99.9 250 ns — a later re-run on the loaded host gave 5.72 M vs 29.68 M (5.19x); direction stable, ratio host-load dependent |
 | v1/v2 sharding iterations | recorded development measurements (D13); v1/v2 code was never committed — noted as historical, v3 fully reproducible | see §5 |
 | Snapshot consistency | `ConcurrentProducerThreadAndSnapshotsConverge`: 2000 producer submits racing 100 snapshot requests; handler book == engine book exactly, 5/5 repeats | ✅ (after fix, see §2) |
 | Replay correctness | `test_market_data_recovery.cpp`: replay recovery, gap-free, duplicate-free, unavailable→snapshot fallback | ✅ |
@@ -88,7 +88,8 @@ the publisher documents and assumes a single publishing thread
 - **v3 success:** id-embedded cancel routing (no shared index), bucketed
   symbol table, and all counters per-shard — the submit path touches
   only the symbol's own bucket and shard locks. Eliminated shared
-  cache lines = the counters; verified by the 8.6x scaling measurement.
+  cache lines = the counters; verified by the 5-8.6x scaling measurement
+  (run-to-run range; see performance-analysis.md).
 - **ID uniqueness:** `(symbol_index << 32) | per-shard counter`,
   counter incremented under the shard lock; global engine ids are dense
   under the global lock.
