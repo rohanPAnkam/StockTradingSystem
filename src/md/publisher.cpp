@@ -322,6 +322,14 @@ void MarketDataPublisher::run() {
                         ::accept(listener_fd_, nullptr, nullptr);
                     if (client_fd >= 0) {
                         set_nonblocking(client_fd);
+                        const int send_buffer_bytes =
+                            socket_send_buffer_bytes_.load(
+                                std::memory_order_relaxed);
+                        if (send_buffer_bytes > 0) {
+                            ::setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF,
+                                         &send_buffer_bytes,
+                                         sizeof(send_buffer_bytes));
+                        }
                         auto client = std::make_unique<Client>();
                         client->fd = client_fd;
                         std::lock_guard<std::mutex> lock(clients_mutex_);

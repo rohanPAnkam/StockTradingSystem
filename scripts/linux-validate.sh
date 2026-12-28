@@ -14,6 +14,21 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
+# Preflight: fail loudly rather than producing "BUILD FAILED" entries.
+missing=""
+for tool in cmake ninja git python3; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if ! command -v c++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1 &&
+   ! command -v clang++ >/dev/null 2>&1; then
+    missing="$missing c++(g++/clang++)"
+fi
+if [ -n "$missing" ]; then
+    echo "missing prerequisites:$missing" >&2
+    echo "install them first (e.g. sudo apt install build-essential cmake ninja-build git python3)" >&2
+    exit 1
+fi
+
 SKIP_BENCHMARKS=0
 [ "${1:-}" = "--skip-benchmarks" ] && SKIP_BENCHMARKS=1
 

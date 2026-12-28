@@ -94,6 +94,13 @@ public:
     void set_snapshot_provider(SnapshotProvider provider);
     void set_replay_max_bytes(std::size_t bytes);
 
+    // Optional kernel send-buffer cap for accepted connections (bytes;
+    // 0 = OS default). A small value makes back-pressure reach the
+    // user-space queue quickly; useful for slow-consumer testing.
+    void set_socket_send_buffer_bytes(int bytes) {
+        socket_send_buffer_bytes_.store(bytes, std::memory_order_relaxed);
+    }
+
     // Serve loop (blocking): accept + drain + service recovery requests.
     // Returns after stop().
     void run();
@@ -143,6 +150,7 @@ private:
     std::atomic<std::uint64_t> messages_published_{0};
     std::atomic<std::uint64_t> last_published_seq_{0};
     std::atomic<std::size_t> max_buffered_bytes_{1u << 20};
+    std::atomic<int> socket_send_buffer_bytes_{0};
 
     // Serializes snapshot capture against publication (see class comment).
     std::shared_mutex publication_mutex_;

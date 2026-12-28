@@ -185,6 +185,12 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
     PublisherFixture fixture;
     ASSERT_TRUE(fixture.ok);
     fixture.publisher.set_max_buffered_bytes(4096);
+    // Cap the kernel send buffer too: Linux autotunes TCP send buffers
+    // into the megabytes, which would absorb the whole burst before the
+    // user-space queue ever exceeds the limit (this is what made the test
+    // OS-dependent). With a small send buffer the back-pressure reaches
+    // the queue deterministically on any OS.
+    fixture.publisher.set_socket_send_buffer_bytes(4096);
 
     // Raw client with a deliberately small receive buffer, never read:
     // the server's kernel send path backs up quickly, so its user-space

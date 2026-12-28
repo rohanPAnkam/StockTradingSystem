@@ -307,6 +307,11 @@ TEST(MarketDataRecoveryTest, ConcurrentSubmitsAndSnapshotsConverge) {
     md::PublisherBridge bridge(fixture.publisher);
     fixture.publisher.set_snapshot_provider(
         [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
+    // Snapshot replies are large; ensure the burst fits the per-client
+    // queue while the test thread is not draining — otherwise the
+    // publisher correctly applies the slow-consumer policy and the
+    // recovery test fails for the wrong reason on slow/sanitized runs.
+    fixture.publisher.set_max_buffered_bytes(16u << 20);
 
     md::FeedHandler handler;
     ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
@@ -381,6 +386,11 @@ TEST(MarketDataRecoveryTest, ConcurrentProducerThreadAndSnapshotsConverge) {
     md::PublisherBridge bridge(fixture.publisher);
     fixture.publisher.set_snapshot_provider(
         [&engine](SymbolIndex) { return engine.snapshot_capture("AAPL"); });
+    // Snapshot replies are large; ensure the burst fits the per-client
+    // queue while the test thread is not draining — otherwise the
+    // publisher correctly applies the slow-consumer policy and the
+    // recovery test fails for the wrong reason on slow/sanitized runs.
+    fixture.publisher.set_max_buffered_bytes(16u << 20);
 
     md::FeedHandler handler;
     ASSERT_TRUE(handler.connect("127.0.0.1", fixture.publisher.port()));
