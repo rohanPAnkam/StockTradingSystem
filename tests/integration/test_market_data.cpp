@@ -3,6 +3,11 @@
 #include <chrono>
 #include <thread>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "exchange/engine.h"
 #include "exchange/order_book.h"
 #include "exchange/md/feed_handler.h"
@@ -181,8 +186,23 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
     ASSERT_TRUE(fixture.ok);
     fixture.publisher.set_max_buffered_bytes(4096);
 
-    md::FeedHandler slow_client; // connects but never polls
-    ASSERT_TRUE(slow_client.connect("127.0.0.1", fixture.publisher.port()));
+    // Raw client with a deliberately small receive buffer, never read:
+    // the server's kernel send path backs up quickly, so its user-space
+    // queue reaches the limit. (Using a default FeedHandler here was
+    // OS-dependent: Linux's larger TCP buffers absorbed the whole burst
+    // and the queue never exceeded the limit — the policy correctly did
+    // not fire.)
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(fd, 0);
+    const int rcvbuf = 4096;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(fixture.publisher.port());
+    ASSERT_EQ(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr), 1);
+    ASSERT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&address),
+                        sizeof(address)),
+              0);
 
     // Wait for accept() so the client is actually attached.
     {
@@ -208,7 +228,7 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     EXPECT_EQ(fixture.publisher.client_count(), 0u);
-    slow_client.close();
+    ::close(fd);
 }
 
 // Reconnect resets sequence expectations and the reconstructed book: the

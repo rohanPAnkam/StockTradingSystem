@@ -62,6 +62,10 @@ run_cmd() { # run_cmd <title> <cmd...>
 }
 
 echo "==> Building and testing all presets"
+# Known TSan requirement on kernels with high mmap ASLR entropy (Ubuntu
+# 24.04 / kernel 6.8+): otherwise the TSan runtime aborts with "unexpected
+# memory mapping". Best effort; see docs/linux-validation.md §7.
+sudo -n sysctl -w vm.mmap_rnd_bits=28 >/dev/null 2>&1 || true
 for preset in debug release asan tsan; do
     echo "    [$preset]"
     if cmake --preset "$preset" >/dev/null 2>&1 &&
@@ -80,6 +84,10 @@ if [ "$SKIP_BENCHMARKS" -eq 0 ]; then
     echo "==> Building release-native"
     cmake --preset release-native >/dev/null 2>&1 || true
     cmake --build --preset release-native -j"$(nproc)" >/dev/null 2>&1 || true
+
+    echo "==> Building relwithdebinfo (perf target)"
+    cmake --preset relwithdebinfo >/dev/null 2>&1 || true
+    cmake --build --preset relwithdebinfo -j"$(nproc)" >/dev/null 2>&1 || true
 
     echo "==> Reproducible benchmark pipeline"
     if [ -x scripts/run_benchmarks.sh ]; then
