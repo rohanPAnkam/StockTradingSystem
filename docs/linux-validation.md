@@ -115,3 +115,22 @@ table as a separate baseline).
   fewer LLC misses on cancel/market workloads.
 - If results differ materially from macOS: hypothesize (core topology,
   allocator, kernel) and record — do not silently replace numbers.
+
+## 7. Troubleshooting
+
+- **TSan: "unexpected memory mapping"** on newer kernels (mmap ASLR
+  entropy too high for TSan; seen on Ubuntu 24.04 with kernel 6.8):
+  `sudo sysctl -w vm.mmap_rnd_bits=28` then rerun. Without this the TSan
+  *configure probe* fails inside Google Benchmark ("Failed to determine
+  the source files for the regular expression backend").
+- **perf: "Access to performance monitoring and operations is limited"**:
+  `sudo sysctl -w kernel.perf_event_paranoid=1` (or run as root).
+- **Benchmarks killed (OOM)**: the micro-benchmark suite includes
+  depth-10,000 workloads with a mixed order flow; run the validation on
+  a machine/VM with at least **2 GB RAM**. (A 1 GB VM was OOM-killed.)
+- **ASan timeouts on very small/loaded machines**: the integration tests
+  have generous wall-clock deadlines (30-120 s) as safety nets; a 1-vCPU
+  ASan run still needs several minutes for the concurrency property
+  tests (they are intentionally heavy). Use 4 vCPUs when available.
+- The one-command run is `./scripts/linux-validate.sh` (add
+  `--skip-benchmarks` for a quick correctness-only pass).

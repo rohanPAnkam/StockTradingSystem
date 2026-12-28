@@ -72,7 +72,7 @@ TEST(MarketDataTest, FeedHandlerReconstructsBooksEndToEnd) {
     // snapshot/replay, so a message published before accept() would be lost.
     {
         const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(5);
+                              std::chrono::seconds(30);
         while (fixture.publisher.client_count() == 0 &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -187,7 +187,7 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
     // Wait for accept() so the client is actually attached.
     {
         const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(5);
+                              std::chrono::seconds(30);
         while (fixture.publisher.client_count() == 0 &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -202,7 +202,7 @@ TEST(MarketDataTest, SlowConsumerIsDisconnected) {
 
     // Wait for the publisher to drop the client (bounded wait).
     const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(10);
+                          std::chrono::seconds(60);
     while (fixture.publisher.client_count() != 0 &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -221,7 +221,7 @@ TEST(MarketDataTest, ReconnectResetsSequenceAndBookState) {
 
     const auto wait_for_clients = [&](std::size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(5);
+                              std::chrono::seconds(30);
         while (fixture.publisher.client_count() != expected &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

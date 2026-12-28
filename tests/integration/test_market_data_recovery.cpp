@@ -83,7 +83,7 @@ struct PublisherFixture {
 
     void wait_for_clients(std::size_t expected) {
         const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::seconds(5);
+                              std::chrono::seconds(30);
         while (publisher.client_count() != expected &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -349,7 +349,7 @@ TEST(MarketDataRecoveryTest, ConcurrentSubmitsAndSnapshotsConverge) {
     // Drain until the handler has applied the entire published stream.
     md::Message message;
     const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(10);
+                          std::chrono::seconds(60);
     while (handler.applied_watermark() <
                fixture.publisher.messages_published() &&
            std::chrono::steady_clock::now() < deadline) {
@@ -426,7 +426,7 @@ TEST(MarketDataRecoveryTest, ConcurrentProducerThreadAndSnapshotsConverge) {
 
     md::Message message;
     const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(20);
+                          std::chrono::seconds(120);
     while (handler.applied_watermark() <
                fixture.publisher.messages_published() &&
            std::chrono::steady_clock::now() < deadline) {
