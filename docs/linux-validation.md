@@ -1,5 +1,12 @@
 # Linux Validation Runbook
 
+> **Status:** Linux **aarch64** validation has been executed (Ubuntu 24.04
+> VM, 4 vCPU, gcc 13.3): all suites pass — see
+> [linux-validation-results.md](linux-validation-results.md). The
+> **x86-64 bare-metal** run is still pending; use
+> `./scripts/linux-validate.sh` on the target box. This runbook explains
+> what that script does and how to interpret the output.
+
 The macOS (Apple M2) numbers in `docs/performance-analysis.md` are the
 development baseline. This runbook produces the publication-quality Linux
 x86-64 results the project's benchmark claims should ultimately rest on.

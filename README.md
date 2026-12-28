@@ -41,6 +41,13 @@ recovery. Built to be correct, measured and explainable.
   — same run, same workload, same conditions.
 - **Reproduce:** `./scripts/run_benchmarks.sh` (macOS/Linux) ·
   `./scripts/linux-validate.sh` (Linux: all suites + benchmarks + perf).
+- **Linux validation:** all four suites pass on Ubuntu 24.04 **aarch64**
+  (VM, gcc 13.3) — full report in
+  [docs/linux-validation-results.md](docs/linux-validation-results.md).
+  The relative sharding result reproduces there (≈6–7× at 4 threads);
+  the VM has no PMU and virtualized clock reads, so its absolute numbers
+  are a VM baseline only. **x86-64 bare-metal is the one remaining
+  validation step** — the same one-command script closes it.
 - **Audit trail:** independent reviews found real defects (a data race, a
   snapshot-consistency race, stale-snapshot handling); each was fixed and
   pinned with a test — see [audit](docs/audit-report.md) and

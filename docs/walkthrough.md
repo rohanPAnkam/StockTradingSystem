@@ -288,8 +288,13 @@ educational scope.
 - **What I'd distrust / fix next:** no CPU affinity pinning on macOS
   (taskset-equivalent impossible), background load, 4P+4E cores → 8/16
   thread scaling flattens for hardware reasons; perf counters and
-  flame graphs need the Linux runbook
-  (`docs/linux-validation.md`, `scripts/linux-validate.sh`).
+  flame graphs need bare-metal Linux.
+- **Linux: what is validated.** All suites pass on Ubuntu 24.04 aarch64
+  (gcc 13.3, 4-vCPU VM); the relative sharding result reproduces (≈6–7×
+  at 4 threads). VM absolute latencies are not meaningful (virtualized
+  clock reads; no PMU → perf counters unsupported). x86-64 bare metal
+  remains: `./scripts/linux-validate.sh` produces the report in one
+  command. See `docs/linux-validation-results.md`.
 - **Reproduce:** `./scripts/run_benchmarks.sh` → `bench_results/` (JSON,
   CSV, report.md); `./scripts/linux-validate.sh` on Linux.
 
@@ -329,10 +334,11 @@ educational scope.
    the wire via true order_count).
 5. **Deferred features** — order modification, self-trade prevention,
    risk controls; evaluated in `docs/design-decisions.md` D15.
-6. **Linux x86-64 numbers** — the runbook exists; results to be recorded
-   on the target hardware. (If the Linux VM run is complete at the time
-   you read this: cite the recorded platform explicitly — Linux aarch64
-   Ubuntu VM, gcc 13 — separate from macOS; x86-64 still separate.)
+6. **Linux** — aarch64 VM validation complete (all suites, sharding
+   reproduces; VM numbers not representative — no PMU, virtualized
+   clock); x86-64 bare-metal remains, one command away
+   (`scripts/linux-validate.sh`; report format in
+   `docs/linux-validation-results.md`).
 
 ---
 

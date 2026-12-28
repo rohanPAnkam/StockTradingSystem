@@ -130,12 +130,19 @@ full sort, index = p·n, clamped — standard.
 
 ## 6. Linux validation
 
-Not executed: this review ran on macOS (Apple M2). The
-[docs/linux-validation.md](linux-validation.md) runbook is complete
-(environment recording, all suites, pipeline, perf stat/record, flame
-graphs, affinity experiments, results template) and remains the pending
-step for the target Linux box. No Linux numbers were simulated or
-extrapolated; macOS results stay a separate baseline.
+**Linux aarch64 validation executed** (Ubuntu 24.04 VM, 4 vCPU, gcc 13.3,
+kernel 6.8; full report in
+[docs/linux-validation-results.md](linux-validation-results.md)): all
+four suites pass — debug, release, ASan+UBSan, TSan — including the
+multi-threaded conservation and snapshot/replay tests under TSan. The
+one-command `scripts/linux-validate.sh` produced the report. The
+relative sharding result (≈6-7× at 4 threads) reproduces; absolute
+latency in the VM is not meaningful (virtualized clock reads; no PMU, so
+`perf stat` counters report `<not supported>`). **x86-64 bare-metal is
+still pending** — the same script on the target box closes it, and
+bare metal will additionally provide working perf counters. No numbers
+were simulated or extrapolated; Linux VM, Linux x86-64 and macOS remain
+separate baselines.
 
 ## 7. Unresolved technical risks
 
@@ -144,8 +151,9 @@ extrapolated; macOS results stay a separate baseline.
    limitation).
 2. **Hot-symbol contention** — sharding does not help one busy symbol;
    a production fix (symbol-level queueing/batching) is out of scope.
-3. **Linux numbers pending** — all latency claims are macOS-relative
-   until the runbook is executed on the target hardware.
+3. **Linux x86-64 bare-metal numbers pending** — Linux aarch64 VM
+   validation is complete (correctness + relative scaling); absolute
+   x86-64 latency and perf counters still need the target box.
 4. **Snapshot truncation** at 2000 orders/symbol is now detectable but
    still lossy for larger books.
 5. **No persistence/durability** — engine and feed state are in-memory

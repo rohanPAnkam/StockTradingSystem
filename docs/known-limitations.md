@@ -77,8 +77,14 @@ code.
 
 - **macOS numbers are indicative.** Taken on Apple M2 with background
   load; `steady_clock` latencies are quantized to the 41.7 ns tick.
-  Linux `perf` runs (scripts/bench_linux.sh) are the publication-quality
-  path and remain to be executed on the target Linux box.
+- **Linux: correctness validated, performance still VM-only.** All
+  suites (debug/release/ASan/TSan) pass on Ubuntu 24.04 **aarch64** in a
+  4-vCPU VM (`docs/linux-validation-results.md`). The VM exposes no PMU
+  (perf counters unsupported) and its virtualized clock reads inflate
+  per-op latency ~8x, so the Linux benchmark numbers there are a VM
+  baseline only: do **not** compare them with the macOS host numbers. A
+  bare-metal **x86-64** run is still pending — `scripts/linux-validate.sh`
+  produces the report in one command.
 - **The sorted-vector prototype data is historical** (the variant no
   longer exists in the tree); it cannot be reproduced by the current
   pipeline.
