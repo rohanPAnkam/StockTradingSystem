@@ -78,6 +78,11 @@ for preset in debug release asan tsan; do
             echo
         } >> "$OUT"
     fi
+    # Free disk for the next preset (sanitizer builds are large); the
+    # release build is kept for the benchmark pipeline.
+    case "$preset" in
+        debug|asan|tsan) rm -rf "build/$preset" ;;
+    esac
 done
 
 if [ "$SKIP_BENCHMARKS" -eq 0 ]; then
